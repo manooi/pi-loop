@@ -12,12 +12,15 @@ Current target: a zero-dependency **todo web app** (see `SPEC.md`).
 ## Run the loop
 
 ```bash
-./loop.mjs                # run until all tasks are done
-STEP=1 ./loop.mjs         # pause after each loop — inspect, then Enter (recommended)
-DRY_RUN=1 ./loop.mjs      # print the prompt for the next task, don't call pi
-MODEL=sonnet ./loop.mjs   # pick a pi model (any `pi --model` pattern)
-MAX_ITERS=3 ./loop.mjs    # stop after 3 loops
-MAX_RETRIES=3 ./loop.mjs  # attempts per task before giving up (default 2)
+./loop.mjs                                  # run until all tasks are done
+./loop.mjs --step                           # pause after each loop — inspect, then Enter
+./loop.mjs --dry-run                        # print the next prompt, don't call pi
+./loop.mjs --model sonnet --review-model gpt-5   # coder and reviewer models (any `pi --model` pattern)
+./loop.mjs --max-iters 3 --max-retries 3    # stop after 3 loops; 3 attempts per task
+./loop.mjs --test-cmd "npm test -- billing" # command that must pass (default `npm test --silent`)
+./loop.mjs --context docs/AGENT.md          # project notes for every prompt (default CONTEXT.md, if present)
+./loop.mjs --no-review                      # skip the reviewer
+./loop.mjs --help                           # all options
 ```
 
 Rerunning `./loop.mjs` resumes from the first unchecked task in `TODO.md`.
@@ -25,12 +28,13 @@ Rerunning `./loop.mjs` resumes from the first unchecked task in `TODO.md`.
 ## What one loop does
 
 1. **Pick** — first `- [ ]` task in `TODO.md` (chosen by the script, not the agent).
-2. **Run** — `pi -p --no-session` with `PROMPT.md` + that task.
-3. **Verify** — PASS only if the agent checked the box **and** `npm test` passes. Tests fail → box is unchecked again.
-4. **Commit** — `loop NN: Tx PASS|FAIL`.
-5. **Log** — row in `logs/summary.tsv`.
+2. **Run** — `pi -p --no-session` with `PROMPT.md` + project context + that task (+ why the last attempt failed, on a retry).
+3. **Verify** — the agent checked the box **and** the test command passes.
+4. **Review** — a second pi run in read-only `--plan` mode reads the task's whole diff with `REVIEW.md` and answers `VERDICT: APPROVE` or `VERDICT: CHANGES` + issues. Any edits it makes are thrown away.
+5. **Commit** — `loop NN: Tx PASS|FAIL (reason)`. On FAIL the box is unchecked and the next attempt gets the test output or review issues.
+6. **Log** — row in `logs/summary.tsv`.
 
-Stops when: all tasks done · same task fails `MAX_RETRIES` times · `MAX_ITERS` reached.
+Stops when: all tasks done · same task fails `--max-retries` times (last failure printed) · `--max-iters` reached.
 
 ## Inspect loops
 
@@ -39,6 +43,8 @@ git log --oneline              # one commit per loop
 git show <hash>                # full diff of one loop
 cat logs/iter-03.log           # agent output for loop 03
 cat logs/iter-03.test.log      # test output for loop 03
+cat logs/iter-03.review.log    # reviewer verdict for loop 03
+cat logs/iter-03.diff          # diff the reviewer saw
 column -t logs/summary.tsv     # iter / task / status / secs / files
 cat PROGRESS.md                # notes agents left for each other
 ```
@@ -48,8 +54,10 @@ cat PROGRESS.md                # notes agents left for each other
 | File | Role |
 |---|---|
 | `loop.mjs` | Controller entry: setup + main loop (Node, no dependencies) |
-| `controller/` | Controller helpers: config, TODO.md, git/pi/npm, summary, one iteration |
-| `PROMPT.md` | Fixed instructions sent every loop |
+| `controller/` | Controller helpers: options, prompts, TODO.md, git/pi/tests, review, summary, one iteration |
+| `PROMPT.md` | Coder instructions sent every loop |
+| `REVIEW.md` | Reviewer instructions and verdict format |
+| `CONTEXT.md` | Optional: project notes (architecture, conventions) added to every prompt |
 | `SPEC.md` | What is being built |
 | `TODO.md` | Task list, one per loop |
 | `PROGRESS.md` | Append-only notes written by each loop |

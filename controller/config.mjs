@@ -1,15 +1,67 @@
-// Settings from env vars (with defaults) + fixed file paths.
-// Example: `STEP=1 MAX_ITERS=3 ./loop.mjs`
+// Command-line options (with defaults) + fixed file paths.
+// Example: `./loop.mjs --step --model sonnet --review-model gpt-5`
 
-const env = process.env;
+import { existsSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 
-export const MAX_ITERS   = Number(env.MAX_ITERS ?? 12);  // max loops in one run
-export const MAX_RETRIES = Number(env.MAX_RETRIES ?? 2); // max attempts on the same task
-export const MODEL       = env.MODEL ?? '';              // '' = let pi choose
-export const STEP        = env.STEP === '1';             // pause between loops
-export const DRY_RUN     = env.DRY_RUN === '1';          // show prompt only
+export const USAGE = `Usage: ./loop.mjs [options]
+
+  --max-iters N        max loops in this run            (default 12)
+  --max-retries N      attempts per task before stopping (default 2)
+  --model PATTERN      pi model for the coder           (default: pi's default)
+  --review-model P     pi model for the reviewer        (default: same as --model)
+  --no-review          skip the reviewer step
+  --test-cmd CMD       command that must pass           (default "npm test --silent")
+  --context FILE       project notes added to every prompt (default CONTEXT.md, if it exists)
+  --step               pause after every loop
+  --dry-run            print the next prompt, don't run pi
+  -h, --help           show this help`;
+
+const OPTIONS = {
+  'max-iters':    { type: 'string', default: '12' },
+  'max-retries':  { type: 'string', default: '2' },
+  model:          { type: 'string', default: '' },
+  'review-model': { type: 'string' },
+  review:         { type: 'boolean', default: true },   // --no-review turns it off
+  'test-cmd':     { type: 'string', default: 'npm test --silent' },
+  context:        { type: 'string', default: 'CONTEXT.md' },
+  step:           { type: 'boolean', default: false },
+  'dry-run':      { type: 'boolean', default: false },
+  help:           { type: 'boolean', short: 'h', default: false },
+};
+
+function parse() {
+  try {
+    return parseArgs({ options: OPTIONS, allowNegative: true }).values;
+  } catch (err) {
+    console.error(`${err.message}\n\n${USAGE}`);   // e.g. unknown flag
+    process.exit(1);
+  }
+}
+const opt = parse();
+
+if (opt.help) { console.log(USAGE); process.exit(0); }
+
+function positiveInt(name) {
+  const n = Number(opt[name]);
+  if (!Number.isInteger(n) || n < 1) { console.error(`--${name} must be a whole number ≥ 1\n\n${USAGE}`); process.exit(1); }
+  return n;
+}
+
+export const MAX_ITERS    = positiveInt('max-iters');
+export const MAX_RETRIES  = positiveInt('max-retries');
+export const MODEL        = opt.model;
+export const REVIEW_MODEL = opt['review-model'] ?? opt.model;
+export const REVIEW       = opt.review;
+export const TEST_CMD     = opt['test-cmd'];
+export const CONTEXT      = opt.context;   // checked for existence at use time (after chdir)
+export const STEP         = opt.step;
+export const DRY_RUN      = opt['dry-run'];
 
 export const LOG_DIR = 'logs';
 export const SUMMARY = `${LOG_DIR}/summary.tsv`;
 export const TODO    = 'TODO.md';
-export const PROMPT  = 'PROMPT.md';
+export const PROMPT  = 'PROMPT.md';         // coder instructions
+export const REVIEW_PROMPT = 'REVIEW.md';   // reviewer instructions
+
+export const contextExists = () => existsSync(CONTEXT);
