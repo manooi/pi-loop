@@ -2,7 +2,7 @@
 
 An outer loop that drives the [pi](https://github.com/badlogic/pi-mono) coding agent to build a project **one task per iteration**. Each pass starts pi with a fresh context; all state lives on disk (`TODO.md`, `PROGRESS.md`, git).
 
-Current target: a zero-dependency **todo web app** (see `SPEC.md`).
+Current target: a zero-dependency **todo JSON API** (see `SPEC.md`).
 
 ## Requirements
 - Node.js 24+
@@ -74,5 +74,5 @@ Resets to the `loop 00` scaffold commit and deletes everything the loops created
 
 ```bash
 npm test
-npm start                 # http://localhost:3000
+npm start                 # API on http://localhost:3000/api/todos
 ```
