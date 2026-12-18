@@ -17,8 +17,8 @@ export const USAGE = `Usage: ./loop.mjs [options]
   --orchestrator       one long-lived agent picks tasks and writes briefs
   --orch-model P       pi model for the orchestrator    (default: same as --model)
   --orch-session ID    resume an orchestrator session   (default: new orch-<date-time>)
-  --orch-compact-pct N compact the orchestrator above N% of its context window
-  --compact-ext PATH   pi-compact-pct extension file    (default: ../pi-extensions next to this repo)
+  --orch-compact-pct N orchestrator compacts above N% of its window (default: compactPct in pi settings)
+  --compact-ext PATH   load pi-compact-pct from a file  (only if the pi-extensions package isn't installed)
   --orch-max-calls N   fresh orchestrator session after N calls (default: never)
   --step               pause after every loop
   --dry-run            print the next prompt, don't run pi
@@ -75,18 +75,25 @@ if (!/^[A-Za-z0-9._-]+$/.test(ORCH_SESSION)) {
   console.error('--orch-session may only use letters, numbers, ".", "_" and "-"'); process.exit(1);
 }
 export const ORCH_MAX_CALLS = opt['orch-max-calls'] === undefined ? 0 : positiveInt('orch-max-calls');   // 0 = never
-// Extra pi args for the orchestrator: load the % compaction extension (pi-extensions repo).
+// Extra pi args for the orchestrator. Compaction normally comes from the installed
+// pi-extensions package + "compactPct" in ~/.pi/agent/settings.json (no flags needed).
+// --orch-compact-pct overrides the %; --compact-ext loads the extension file when
+// the package isn't installed (don't use both, or its flags register twice).
 export const ORCH_COMPACT_ARGS = compactArgs();
 function compactArgs() {
+  const args = [];
+  if (opt['compact-ext']) {
+    const ext = resolve(opt['compact-ext']);   // relative to where you ran the loop
+    if (!existsSync(ext)) { console.error(`--compact-ext: ${ext} not found`); process.exit(1); }
+    args.push('-e', ext);
+  }
   const pct = opt['orch-compact-pct'];
-  if (pct === undefined) return [];
-  const n = Number(pct);
-  if (!(n >= 1 && n <= 95)) { console.error(`--orch-compact-pct must be 1-95\n\n${USAGE}`); process.exit(1); }
-  // A given path is relative to where you ran the loop; the default sits next to this repo.
-  const ext = opt['compact-ext'] ? resolve(opt['compact-ext'])
-    : resolve(import.meta.dirname, '../../pi-extensions/extensions/pi-compact-pct/index.ts');
-  if (!existsSync(ext)) { console.error(`--compact-ext: ${ext} not found (clone pi-extensions there or pass --compact-ext PATH)`); process.exit(1); }
-  return ['-e', ext, '--compact-pct', String(n)];
+  if (pct !== undefined) {
+    const n = Number(pct);
+    if (!(n >= 1 && n <= 95)) { console.error(`--orch-compact-pct must be 1-95\n\n${USAGE}`); process.exit(1); }
+    args.push('--compact-pct', String(n));
+  }
+  return args;
 }
 export const STEP         = opt.step;
 export const DRY_RUN      = opt['dry-run'];

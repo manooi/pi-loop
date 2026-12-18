@@ -18,6 +18,11 @@ Status: done · 2026-12-18 — extension tested with real pi (deepseek); loop fl
 - `--compact-ext PATH`: extension file (default `../pi-extensions/extensions/pi-compact-pct/index.ts`). Checked at startup.
 - `--orch-max-calls N`: after N orchestrator calls, switch to a fresh session `<id>-r2`, `-r3`, …, which gets ORCHESTRATOR.md again. Backstop that does not depend on pi. Safe because the real state is on disk (TODO.md, git).
 
+## Update: settings instead of flags
+- The extension reads `"compactPct": N` from `~/.pi/agent/settings.json` (set to 45). The flag still wins.
+- pi-loop no longer loads the extension by default; it comes from the installed package. `--compact-ext` is only for when the package isn't installed, and `--orch-compact-pct` only passes `--compact-pct`.
+- pi rejects `--compact-pct` with `Unknown option` when the extension isn't loaded.
+
 ## Tests (fake pi)
 - The compact flags reach the orchestrator only, never the worker or reviewer.
 - With `--orch-max-calls 2`, calls 1–2 use `<id>` and call 3 uses `<id>-r2` with the instructions again.

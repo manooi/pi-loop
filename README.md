@@ -52,14 +52,22 @@ The script still decides PASS/FAIL (tests + reviewer), commits, and enforces `--
 
 ### Keeping the orchestrator's context small
 
-Pi compacts on its own only near a full window (`window - 16384`), so a 1M-window provider lets the session grow to about 1M tokens. Two flags cap it:
+Pi compacts on its own only near a full window (`window - 16384`), so a 1M-window provider lets the session grow to about 1M tokens. The `pi-compact-pct` extension (from the pi-extensions package) compacts at a set % of the window instead. Set it once in `~/.pi/agent/settings.json` and the orchestrator uses it with no flag:
+
+```json
+{ "compactPct": 45 }
+```
+
+Overrides and backstop:
 
 ```bash
-./loop.mjs --orchestrator --orch-compact-pct 30   # compact above 30% of the model's window
+./loop.mjs --orchestrator --orch-compact-pct 30   # this run: orchestrator compacts above 30%
+./loop.mjs --orchestrator --compact-ext ../pi-extensions/extensions/pi-compact-pct/index.ts   # package not installed
 ./loop.mjs --orchestrator --orch-max-calls 20     # fresh session (<id>-r2, -r3, …) every 20 calls
 ```
 
-- `--orch-compact-pct` loads the `pi-compact-pct` extension (`../pi-extensions` next to this repo, or `--compact-ext PATH`) into the orchestrator only. It compacts when each call starts. Below pi's `keepRecentTokens` (20K) there is nothing to compact.
+- `--orch-compact-pct` needs the extension loaded (installed package, or `--compact-ext`); otherwise pi fails with `Unknown option: --compact-pct`. Don't use `--compact-ext` when the package is installed.
+- It compacts when each call starts. Below pi's `keepRecentTokens` (20K) there is nothing to compact.
 - `--orch-max-calls` starts over and sends `ORCHESTRATOR.md` again. Nothing important is lost, because TODO.md and git hold the state.
 
 ## Inspect loops
