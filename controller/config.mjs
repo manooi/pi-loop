@@ -64,4 +64,9 @@ export const TODO    = 'TODO.md';
 export const PROMPT  = 'PROMPT.md';         // coder instructions
 export const REVIEW_PROMPT = 'REVIEW.md';   // reviewer instructions
 
+// pi flags for a read-only agent (reviewer, later orchestrator):
+//   --tools  only these built-in tools → no bash, edit, write
+//   --no-mcp MCP tools too (--tools keeps them otherwise)
+export const READ_ONLY_PI_ARGS = ['--tools', 'read,grep,find,ls', '--no-mcp'];
+
 export const contextExists = () => existsSync(CONTEXT);

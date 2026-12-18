@@ -28,7 +28,7 @@ export function runTests(logFile) {
 // Run pi, streaming output to the terminal AND logFile
 // (like `pi ... 2>&1 | tee logFile`). Resolves with pi's exit code.
 //   model: pi --model pattern ('' = pi's default)
-//   extra: more pi args before the prompt (e.g. ['--plan', '@some.diff'])
+//   extra: more pi args before the prompt (e.g. ['--tools', 'read', '@some.diff'])
 export function runPi(prompt, logFile, { model = '', extra = [] } = {}) {
   const args = ['-p', '--no-session'];          // non-interactive, fresh context every loop
   if (model) args.push('--model', model);

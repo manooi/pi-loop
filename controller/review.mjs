@@ -1,7 +1,7 @@
-// Independent review: a second pi run, read-only (--plan), judges the task's diff.
+// Independent review: a second pi run, read-only tools only, judges the task's diff.
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { LOG_DIR, REVIEW_MODEL, REVIEW_PROMPT } from './config.mjs';
+import { LOG_DIR, READ_ONLY_PI_ARGS, REVIEW_MODEL, REVIEW_PROMPT } from './config.mjs';
 import { git, runPi } from './shell.mjs';
 import { contextSection } from './prompt.mjs';
 import { say } from './say.mjs';
@@ -24,7 +24,7 @@ export async function review({ n, task, baseRef }) {
 
   const logFile = `${LOG_DIR}/iter-${n}.review.log`;
   say.dim(`review log: ${logFile}`);
-  const code = await runPi(prompt, logFile, { model: REVIEW_MODEL, extra: ['--plan', `@${diffFile}`] });
+  const code = await runPi(prompt, logFile, { model: REVIEW_MODEL, extra: [...READ_ONLY_PI_ARGS, `@${diffFile}`] });
 
   undoReviewerEdits();
 
@@ -32,7 +32,8 @@ export async function review({ n, task, baseRef }) {
   return parseVerdict(readFileSync(logFile, 'utf8'));
 }
 
-// Reviewer should only read. If it changed anything anyway, throw that away:
+// Reviewer has no write tools, but as a backstop (e.g. an extension adds one),
+// throw away anything it changed:
 // the coder's work is staged, so restoring the working tree from the index
 // and removing untracked files only removes the reviewer's edits.
 // logs/ is skipped: the review log itself is written there.

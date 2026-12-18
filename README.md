@@ -30,7 +30,7 @@ Rerunning `./loop.mjs` resumes from the first unchecked task in `TODO.md`.
 1. **Pick** — first `- [ ]` task in `TODO.md` (chosen by the script, not the agent).
 2. **Run** — `pi -p --no-session` with `PROMPT.md` + project context + that task (+ why the last attempt failed, on a retry).
 3. **Verify** — the agent checked the box **and** the test command passes.
-4. **Review** — a second pi run in read-only `--plan` mode reads the task's whole diff with `REVIEW.md` and answers `VERDICT: APPROVE` or `VERDICT: CHANGES` + issues. Any edits it makes are thrown away.
+4. **Review** — a second pi run with read-only tools (`--tools read,grep,find,ls --no-mcp`) reads the task's whole diff with `REVIEW.md` and answers `VERDICT: APPROVE` or `VERDICT: CHANGES` + issues. Any edits it makes are thrown away.
 5. **Commit** — `loop NN: Tx PASS|FAIL (reason)`. On FAIL the box is unchecked and the next attempt gets the test output or review issues.
 6. **Log** — row in `logs/summary.tsv`.
 
