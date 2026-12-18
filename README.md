@@ -50,6 +50,18 @@ DECISION: {"action": "stop",  "why": "..."}                    # stop for a huma
 
 The script still decides PASS/FAIL (tests + reviewer), commits, and enforces `--max-iters` (a split counts as one) and `--max-retries`. An unusable answer falls back to the next unchecked task. Instructions live in `ORCHESTRATOR.md`; each call is logged to `logs/<session>-NN.log`.
 
+### Keeping the orchestrator's context small
+
+Pi compacts on its own only near a full window (`window - 16384`), so a 1M-window provider lets the session grow to about 1M tokens. Two flags cap it:
+
+```bash
+./loop.mjs --orchestrator --orch-compact-pct 30   # compact above 30% of the model's window
+./loop.mjs --orchestrator --orch-max-calls 20     # fresh session (<id>-r2, -r3, …) every 20 calls
+```
+
+- `--orch-compact-pct` loads the `pi-compact-pct` extension (`../pi-extensions` next to this repo, or `--compact-ext PATH`) into the orchestrator only. It compacts when each call starts. Below pi's `keepRecentTokens` (20K) there is nothing to compact.
+- `--orch-max-calls` starts over and sends `ORCHESTRATOR.md` again. Nothing important is lost, because TODO.md and git hold the state.
+
 ## Inspect loops
 
 ```bash

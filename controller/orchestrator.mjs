@@ -3,12 +3,15 @@
 // The script still owns checks, commits and limits — this only advises.
 
 import { readFileSync } from 'node:fs';
-import { LOG_DIR, ORCH_MODEL, ORCH_PROMPT, ORCH_SESSION, READ_ONLY_PI_ARGS } from './config.mjs';
+import { LOG_DIR, ORCH_COMPACT_ARGS, ORCH_MAX_CALLS, ORCH_MODEL, ORCH_PROMPT, ORCH_SESSION, READ_ONLY_PI_ARGS } from './config.mjs';
 import { findOpenTask, nextTask, openTasks, splitTask } from './todo.mjs';
 import { git, runPi } from './shell.mjs';
 import { say } from './say.mjs';
 
-let calls = 0;   // orchestrator calls in this run (first one includes the instructions)
+let calls = 0;      // calls to the current session (first one includes the instructions)
+let generation = 1; // bumps when --orch-max-calls starts a fresh session
+let session = ORCH_SESSION;
+let totalCalls = 0;
 
 const MAX_FEEDBACK = 2000;   // chars of failure detail per report — keeps the session small
 
@@ -48,16 +51,25 @@ function parseDecision(output) {
 //   { action: 'stop', why }
 // Anything unusable falls back to the next unchecked task.
 export async function decide(report) {
+  // Backstop for context size: start over in a fresh session. State lives on disk.
+  if (ORCH_MAX_CALLS && calls >= ORCH_MAX_CALLS) {
+    generation++;
+    session = `${ORCH_SESSION}-r${generation}`;
+    calls = 0;
+    say.dim(`orchestrator: ${ORCH_MAX_CALLS} calls reached, fresh session ${session}`);
+    report = `Fresh session (the previous one reached its call limit). TODO.md and git hold the history.\n${report}`;
+  }
   const message = orchestratorMessage(report);
   calls++;
-  const logFile = `${LOG_DIR}/${ORCH_SESSION}-${String(calls).padStart(2, '0')}.log`;
+  totalCalls++;
+  const logFile = `${LOG_DIR}/${ORCH_SESSION}-${String(totalCalls).padStart(2, '0')}.log`;
   console.log();
-  say.dim(`orchestrator (${ORCH_SESSION}) log: ${logFile}`);
+  say.dim(`orchestrator (${session}) log: ${logFile}`);
 
   const code = await runPi(message, logFile, {
     model: ORCH_MODEL,
-    session: ORCH_SESSION,
-    extra: READ_ONLY_PI_ARGS,
+    session,
+    extra: [...READ_ONLY_PI_ARGS, ...ORCH_COMPACT_ARGS],
   });
   const d = code === 0 ? parseDecision(readFileSync(logFile, 'utf8')) : null;
 
