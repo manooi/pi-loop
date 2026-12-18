@@ -20,6 +20,8 @@ Current target: a zero-dependency **todo JSON API** (see `SPEC.md`).
 ./loop.mjs --test-cmd "npm test -- billing" # command that must pass (default `npm test --silent`)
 ./loop.mjs --context docs/AGENT.md          # project notes for every prompt (default CONTEXT.md, if present)
 ./loop.mjs --no-review                      # skip the reviewer
+./loop.mjs --orchestrator                   # a long-lived agent picks tasks + writes briefs (see below)
+./loop.mjs --orchestrator --orch-session orch-20261218T155922   # resume that orchestrator's memory
 ./loop.mjs --help                           # all options
 ```
 
@@ -35,6 +37,18 @@ Rerunning `./loop.mjs` resumes from the first unchecked task in `TODO.md`.
 6. **Log** — row in `logs/summary.tsv`.
 
 Stops when: all tasks done · same task fails `--max-retries` times (last failure printed) · `--max-iters` reached.
+
+## Orchestrator mode (`--orchestrator`)
+
+Workers stay fresh, but one orchestrator agent keeps its memory across loops (`pi --session-id`, read-only tools). Before each loop the script sends it a short report of the last loop plus the open tasks; it answers with one line:
+
+```
+DECISION: {"action": "work",  "task": "T2", "brief": "..."}   # run a worker on T2 with this brief
+DECISION: {"action": "split", "task": "T2", "into": ["...", "..."]}   # replace T2 with T2a, T2b, ... in TODO.md
+DECISION: {"action": "stop",  "why": "..."}                    # stop for a human
+```
+
+The script still decides PASS/FAIL (tests + reviewer), commits, and enforces `--max-iters` (a split counts as one) and `--max-retries`. An unusable answer falls back to the next unchecked task. Instructions live in `ORCHESTRATOR.md`; each call is logged to `logs/<session>-NN.log`.
 
 ## Inspect loops
 
@@ -57,6 +71,8 @@ cat PROGRESS.md                # notes agents left for each other
 | `controller/` | Controller helpers: options, prompts, TODO.md, git/pi/tests, review, summary, one iteration |
 | `PROMPT.md` | Coder instructions sent every loop |
 | `REVIEW.md` | Reviewer instructions and verdict format |
+| `ORCHESTRATOR.md` | Orchestrator instructions and decision format (`--orchestrator`) |
+| `plan/` | Plans for changes to the loop itself, one file each |
 | `CONTEXT.md` | Optional: project notes (architecture, conventions) added to every prompt |
 | `SPEC.md` | What is being built |
 | `TODO.md` | Task list, one per loop |

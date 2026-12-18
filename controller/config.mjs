@@ -13,6 +13,9 @@ export const USAGE = `Usage: ./loop.mjs [options]
   --no-review          skip the reviewer step
   --test-cmd CMD       command that must pass           (default "npm test --silent")
   --context FILE       project notes added to every prompt (default CONTEXT.md, if it exists)
+  --orchestrator       one long-lived agent picks tasks and writes briefs
+  --orch-model P       pi model for the orchestrator    (default: same as --model)
+  --orch-session ID    resume an orchestrator session   (default: new orch-<date-time>)
   --step               pause after every loop
   --dry-run            print the next prompt, don't run pi
   -h, --help           show this help`;
@@ -25,6 +28,9 @@ const OPTIONS = {
   review:         { type: 'boolean', default: true },   // --no-review turns it off
   'test-cmd':     { type: 'string', default: 'npm test --silent' },
   context:        { type: 'string', default: 'CONTEXT.md' },
+  orchestrator:   { type: 'boolean', default: false },
+  'orch-model':   { type: 'string' },
+  'orch-session': { type: 'string' },
   step:           { type: 'boolean', default: false },
   'dry-run':      { type: 'boolean', default: false },
   help:           { type: 'boolean', short: 'h', default: false },
@@ -55,6 +61,12 @@ export const REVIEW_MODEL = opt['review-model'] ?? opt.model;
 export const REVIEW       = opt.review;
 export const TEST_CMD     = opt['test-cmd'];
 export const CONTEXT      = opt.context;   // checked for existence at use time (after chdir)
+export const ORCHESTRATOR = opt.orchestrator;
+export const ORCH_MODEL   = opt['orch-model'] ?? opt.model;
+export const ORCH_SESSION = opt['orch-session'] ?? `orch-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}`;
+if (!/^[A-Za-z0-9._-]+$/.test(ORCH_SESSION)) {
+  console.error('--orch-session may only use letters, numbers, ".", "_" and "-"'); process.exit(1);
+}
 export const STEP         = opt.step;
 export const DRY_RUN      = opt['dry-run'];
 
@@ -63,8 +75,9 @@ export const SUMMARY = `${LOG_DIR}/summary.tsv`;
 export const TODO    = 'TODO.md';
 export const PROMPT  = 'PROMPT.md';         // coder instructions
 export const REVIEW_PROMPT = 'REVIEW.md';   // reviewer instructions
+export const ORCH_PROMPT   = 'ORCHESTRATOR.md';   // orchestrator instructions
 
-// pi flags for a read-only agent (reviewer, later orchestrator):
+// pi flags for a read-only agent (reviewer, orchestrator):
 //   --tools  only these built-in tools → no bash, edit, write
 //   --no-mcp MCP tools too (--tools keeps them otherwise)
 export const READ_ONLY_PI_ARGS = ['--tools', 'read,grep,find,ls', '--no-mcp'];
