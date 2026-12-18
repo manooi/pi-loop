@@ -12,15 +12,15 @@ Current target: a zero-dependency **todo web app** (see `SPEC.md`).
 ## Run the loop
 
 ```bash
-./loop.sh                 # run until all tasks are done
-STEP=1 ./loop.sh          # pause after each loop — inspect, then Enter (recommended)
-DRY_RUN=1 ./loop.sh       # print the prompt for the next task, don't call pi
-MODEL=sonnet ./loop.sh    # pick a pi model (any `pi --model` pattern)
-MAX_ITERS=3 ./loop.sh     # stop after 3 loops
-MAX_RETRIES=3 ./loop.sh   # attempts per task before giving up (default 2)
+./loop.mjs                # run until all tasks are done
+STEP=1 ./loop.mjs         # pause after each loop — inspect, then Enter (recommended)
+DRY_RUN=1 ./loop.mjs      # print the prompt for the next task, don't call pi
+MODEL=sonnet ./loop.mjs   # pick a pi model (any `pi --model` pattern)
+MAX_ITERS=3 ./loop.mjs    # stop after 3 loops
+MAX_RETRIES=3 ./loop.mjs  # attempts per task before giving up (default 2)
 ```
 
-Rerunning `./loop.sh` resumes from the first unchecked task in `TODO.md`.
+Rerunning `./loop.mjs` resumes from the first unchecked task in `TODO.md`.
 
 ## What one loop does
 
@@ -47,7 +47,8 @@ cat PROGRESS.md                # notes agents left for each other
 
 | File | Role |
 |---|---|
-| `loop.sh` | Controller |
+| `loop.mjs` | Controller entry: setup + main loop (Node, no dependencies) |
+| `controller/` | Controller helpers: config, TODO.md, git/pi/npm, summary, one iteration |
 | `PROMPT.md` | Fixed instructions sent every loop |
 | `SPEC.md` | What is being built |
 | `TODO.md` | Task list, one per loop |
