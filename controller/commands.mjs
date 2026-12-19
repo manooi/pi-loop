@@ -12,6 +12,7 @@ import { markDone, readPlan, specPath, writePlan } from './store.mjs';
 import { fillPrompt } from './prompt.mjs';
 import { dirtyFiles, git, runPi, statusPath } from './shell.mjs';
 import { say } from './say.mjs';
+import { findTestCmd } from './gate.mjs';
 
 // ── spec ────────────────────────────────────────────────────────────
 // pi writes pil/NNN-<idea>/spec.md. Interactive by default, so it can ask questions.
@@ -180,8 +181,10 @@ export function mark() {
 
 // ── init-config ─────────────────────────────────────────────────────
 // Write every run option to config.json: flags given now, else what's there, else defaults.
-export function initConfig() {
+// No test-cmd yet: pi finds one first, so the file shows it.
+export async function initConfig() {
   const had = existsSync(CONFIG_FILE);
+  await findTestCmd();
   writeFileSync(CONFIG_FILE, configText());
   console.log(readFileSync(CONFIG_FILE, 'utf8').trimEnd());
   say.ok(`${had ? 'Updated' : 'Wrote'} ${CONFIG_FILE}. Each option has a comment; flags still override it.`);

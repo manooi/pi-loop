@@ -10,7 +10,7 @@ Do ONLY the task assigned below. Do not start other tasks.
 
 1. Implement the task, following the spec.
 2. Write/extend tests for it.
-3. Run the focused tests for what you changed and fix until they pass (unless this task says the tests should fail). Do not delete or weaken existing tests to make them pass. The loop runs the full check itself afterwards: `{testCmd}`.
+3. Run the focused tests for what you changed and fix until they pass (unless this task says the tests should fail). Do not delete or weaken existing tests to make them pass. The loop runs the full check itself afterwards: {testCmd}.
 4. Append to `{progress}` a section:
    ```
    ## <task id> — <one-line summary>

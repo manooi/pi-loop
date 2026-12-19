@@ -6,9 +6,16 @@ import { LOG_DIR, PLAN_FILE, PLAN_MD, PROGRESS, TEST_CMD, promptFile } from './c
 import { specPath } from './store.mjs';
 
 export function fillPrompt(name, plan, extra = {}) {
-  const values = { spec: specPath(plan), plan: PLAN_MD, planJson: PLAN_FILE, progress: PROGRESS, logs: LOG_DIR, testCmd: TEST_CMD, ...extra };
+  const values = { spec: specPath(plan), plan: PLAN_MD, planJson: PLAN_FILE, progress: PROGRESS, logs: LOG_DIR, testCmd: testCmdText(), ...extra };
   return readFileSync(promptFile(name), 'utf8').trimEnd()
     .replace(/\{(\w+)\}/g, (m, key) => (key in values ? values[key] : m));
+}
+
+// {testCmd} in prompts.
+function testCmdText() {
+  if (TEST_CMD === 'none') return 'none (this project has no test gate; the reviewer checks your work)';
+  if (!TEST_CMD) return 'not known yet. Afterwards the loop works it out from the project (CI config, Makefile, package.json scripts, AGENTS.md, ...), so make sure the project has a standard way to run its tests';
+  return `\`${TEST_CMD}\``;
 }
 
 // What the task itself asks of the tests and the result (worker + reviewer see it).

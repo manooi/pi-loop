@@ -5,6 +5,7 @@ import { LOG_DIR, MODEL, REVIEW, STATE, TEST_CMD, WORK } from './config.mjs';
 import { say } from './say.mjs';
 import { git, runPi, runTests } from './shell.mjs';
 import { review } from './review.mjs';
+import { findTestCmd } from './gate.mjs';
 import { markDone, writePlan } from './store.mjs';
 import { appendSummary } from './summary.mjs';
 
@@ -32,6 +33,8 @@ async function verify({ n, plan, task, piCode }) {
 
   if (task.tests === 'red-ok') {
     say.dim(`${task.id} is red-ok: tests may fail, skipping the test gate`);
+  } else if (TEST_CMD === 'none' || !(await findTestCmd())) {
+    say.dim(TEST_CMD === 'none' ? 'test-cmd is "none": no test gate' : 'no test command yet: skipping the test gate this loop');
   } else {
     const testLog = `${LOG_DIR}/iter-${n}.test.log`;
     if (!runTests(testLog, task.base)) {

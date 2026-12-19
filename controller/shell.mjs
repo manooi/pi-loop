@@ -27,6 +27,7 @@ export function hasCommits() {
 // Run the test command (--test-cmd), saving all output to logFile.
 // {base} in it → the commit before this task (e.g. "pnpm gates --base {base}").
 // Returns true if it passes. npm with no package.json yet → nothing to test → pass.
+// Callers skip it while TEST_CMD is null or "none" (see gate.mjs).
 export function runTests(logFile, base) {
   if (TEST_CMD.startsWith('npm ') && !existsSync('package.json')) return true;
   const r = spawnSync(TEST_CMD.replaceAll('{base}', base), { shell: true, encoding: 'utf8' });

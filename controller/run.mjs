@@ -12,6 +12,7 @@ import { initSummary, pastLoopCount, printSummary } from './summary.mjs';
 import { buildPrompt } from './prompt.mjs';
 import { printBanner, runIteration } from './iteration.mjs';
 import { decide, loopReport, orchestratorMessage } from './orchestrator.mjs';
+import { findTestCmd } from './gate.mjs';
 
 // Why the loop can't go on, or null.
 function stopReason(plan) {
@@ -43,6 +44,7 @@ export async function run() {
   if (!hasCommits()) git('commit', '-q', '--allow-empty', '-m', 'loop 00: start');   // something to diff against
 
   say.dim(`work: ${WORK_DIR}/`);
+  if (!DRY_RUN && workableTasks(plan).length) await findTestCmd();   // no --test-cmd: pi finds one (null = ask again after the next task)
   let iter = pastLoopCount();   // continue numbering from earlier runs (of this work folder)
   let lastId = null;            // task worked on in the previous loop
   let retries = 0;              // consecutive attempts at that same task (this run)

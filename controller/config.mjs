@@ -39,7 +39,8 @@ Run options:
   --review-model P     pi model for the reviewer        (default: same as --model)
   --no-review          skip the reviewer step
   --test-cmd CMD       command that must pass; {base} = commit before the task
-                       (default "npm test --silent")
+                       (default: pi reads the repo, picks one, saves it to config.json;
+                       "none" = no test gate)
   --orchestrator       one long-lived agent picks tasks and writes briefs
   --orch-model P       pi model for the orchestrator    (default: same as --model)
   --orch-session ID    orchestrator session             (default: the last one, else new)
@@ -79,7 +80,7 @@ const OPTIONS = {
 };
 const DEFAULTS = {
   'max-iters': 12, 'max-retries': 2, model: '', review: true,
-  'test-cmd': 'npm test --silent', orchestrator: false,
+  'test-cmd': null, orchestrator: false,   // null = find it (gate.mjs)
   'allow-dirty': false, step: false, 'dry-run': false,
 };
 const COMMANDS = ['run', 'spec', 'plan', 'list', 'status', 'mark', 'init-config'];
@@ -238,12 +239,35 @@ function readJson(file, fallback) {
   try { return JSON.parse(stripComments(readFileSync(file, 'utf8'))); } catch (err) { die(`${file}: ${err.message}`); }
 }
 
+// Set one top-level option in config.json, keeping the file's comments and other
+// values. Returns false (file left alone) if the result wouldn't parse.
+export function saveConfigValue(key, value) {
+  const json = JSON.stringify(value);
+  let text;
+  if (!existsSync(CONFIG_FILE)) {
+    text = `// pil defaults for this project. Flags on the command line override them.\n`
+      + `// \`pil init-config\` adds every option, with comments.\n{\n  ${JSON.stringify(key)}: ${json}\n}\n`;
+  } else {
+    const old = readFileSync(CONFIG_FILE, 'utf8');
+    const raw = readJson(CONFIG_FILE, {});
+    const at = new RegExp(`(${JSON.stringify(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*)null\\b`);
+    if (raw[key] === null && at.test(old)) text = old.replace(at, `$1${json}`);
+    else if (!(key in raw)) text = old.replace('{', `{\n  ${JSON.stringify(key)}: ${json}${Object.keys(raw).length ? ',' : ''}`);
+    else return false;   // already set: never overwrite the user's value
+  }
+  try { if (JSON.parse(stripComments(text))[key] !== value) return false; } catch { return false; }
+  writeFileSync(CONFIG_FILE, text);
+  return true;
+}
+
 // ── Option values ───────────────────────────────────────────────────
 // config.json layout: [flag, path in the file, what it does]. Grouped by agent;
 // a flag maps to one path (--orch-model ↔ orchestrator.model).
 const CONFIG = [
   ['model',            'model',                    'pi model for every agent ("" = pi\'s default), e.g. "deepseek/deepseek-v4.1-flash-1214".'],
-  ['test-cmd',         'test-cmd',                 'Command that must pass for a task to be done. {base} = commit before the task.'],
+  ['test-cmd',         'test-cmd',                 'Command that must pass for a task to be done. {base} = commit before the task.\n'
+    + 'null = pi reads the repo (CI config, Makefile, package.json, ...) and picks one; pil saves it here.\n'
+    + '"none" = no test gate (the reviewer still checks each task).'],
   ['max-iters',        'max-iters',                'Max loops in one run.'],
   ['max-retries',      'max-retries',              'Attempts per task in one run before the loop stops.'],
   ['allow-dirty',      'allow-dirty',              'Start even with uncommitted changes (they go into the first loop\'s commit).'],
@@ -293,7 +317,7 @@ const opt = (name) => flags[name] ?? fileConfig[name] ?? DEFAULTS[name];
 // config.json text with every option (flag, else config.json, else default, else null),
 // each with a comment saying what it does and which flag overrides it.
 export function configText() {
-  const value = (f) => (NUMBERS.includes(f) && opt(f) != null ? Number(opt(f)) : opt(f) ?? null);
+  const value = (f) => (f === 'test-cmd' ? TEST_CMD : NUMBERS.includes(f) && opt(f) != null ? Number(opt(f)) : opt(f) ?? null);   // test-cmd: gate.mjs may have found it
   const flagName = (f) => (OPTIONS[f].type === 'boolean' && DEFAULTS[f] === true ? `--no-${f}` : `--${f}`);
   const comment = (indent, text) => text.split('\n').map((l) => `${indent}// ${l}`).join('\n');   // help may span lines
   const entry = (indent, [flag, path, help]) => {
@@ -321,7 +345,9 @@ export const MAX_RETRIES  = positiveInt('max-retries');
 export const MODEL        = opt('model');
 export const REVIEW_MODEL = opt('review-model') ?? MODEL;
 export const REVIEW       = opt('review');
-export const TEST_CMD     = opt('test-cmd');
+// null until gate.mjs finds one; "none" = no test gate.
+export let TEST_CMD       = opt('test-cmd') === 'none' ? 'none' : opt('test-cmd') || null;
+export function setTestCmd(cmd) { TEST_CMD = cmd; }
 export const ORCHESTRATOR = opt('orchestrator');
 export const ORCH_MODEL   = opt('orch-model') ?? MODEL;
 export const ALLOW_DIRTY  = opt('allow-dirty');
