@@ -4,9 +4,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, writeFileSync } from 'node:fs';
 
 // Run git; return stdout (trailing newline removed). Throws if git fails.
+// Big buffer: a task's diff can be large (e.g. copied data files); the default 1 MB
+// kills git with ENOBUFS.
 export function git(...args) {
-  const r = spawnSync('git', args, { encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed:\n${r.stderr}`);
+  const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 1024 ** 3 });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed:\n${r.error?.message ?? r.stderr}`);
   return r.stdout.trimEnd();
 }
 

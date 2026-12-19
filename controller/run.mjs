@@ -98,6 +98,7 @@ export async function run() {
     if (DRY_RUN) { console.log(`----- prompt -----\n${prompt}\n------------------`); break; }
 
     const result = await runIteration({ n, plan, task, prompt, agentLog });
+    if (result.status === 'ERROR') { process.exitCode = 1; break; }   // pil's own failure: it printed what to do
     feedback = result.feedback;
     if (ORCHESTRATOR) report = loopReport(n, task, result);
 

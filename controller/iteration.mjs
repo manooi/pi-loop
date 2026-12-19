@@ -1,6 +1,6 @@
 // One loop iteration: run pi → verify (changes + tests + review) → mark done → commit → report.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { LOG_DIR, MODEL, REVIEW, STATE, WORK } from './config.mjs';
 import { say } from './say.mjs';
 import { gateCommand, git, runPi, runTests } from './shell.mjs';
@@ -79,6 +79,36 @@ function report(n, task, { status, reason }, secs, files) {
 export async function runIteration({ n, plan, task, prompt, agentLog }) {
   const start = Date.now();
   const piCode = await runPi(prompt, agentLog, { model: MODEL });
+  try {
+    return await afterWorker({ n, plan, task, agentLog, piCode, start });
+  } catch (err) {
+    return crashed({ n, task, err, start });
+  }
+}
+
+// pil itself failed after the worker ran (a git error, a bug): not the worker's
+// fault, so no lastFailure and no retry. Keep the work in a commit, log the error,
+// and tell the loop to stop. → { status: 'ERROR', feedback: '' }
+function crashed({ n, task, err, start }) {
+  const errorLog = `${LOG_DIR}/iter-${n}.error.log`;
+  writeFileSync(errorLog, `${new Date().toISOString()} loop ${n} ${task.id}\n${err?.stack ?? err}\n`);
+  const first = String(err?.message ?? err).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' ') || 'unknown error';
+  let saved = '';
+  try {
+    checkpoint(n, task, { status: 'ERROR', reason: 'pil error, see logs' });
+    saved = `The worker's changes are kept in commit ${git('rev-parse', '--short', 'HEAD')}.`;
+  } catch (e) {
+    saved = `Could not commit the worker's changes (${String(e?.message ?? e).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' ')}); they are left in the working tree.`;
+  }
+  try { appendSummary({ n, id: task.id, status: 'ERROR', secs: Math.round((Date.now() - start) / 1000), files: '' }); } catch { /* the error log is enough */ }
+  console.log();
+  say.fail(`LOOP ${n} ${task.id} ERROR: pil itself failed after the worker ran (not the worker's fault).`);
+  console.log(`  ${first}`);
+  console.log(`  Details: ${errorLog}\n  ${saved}\n  Run pil again to retry ${task.id}; if it keeps happening, it's a pil bug.`);
+  return { status: 'ERROR', feedback: '' };
+}
+
+async function afterWorker({ n, plan, task, agentLog, piCode, start }) {
   // No gate yet: this worker was asked to find it. Kept only if the task passes
   // (tests with it, and the reviewer accepts it); otherwise the next attempt looks again.
   const newGate = plan.gate ? null : parseGateLine(readFileSync(agentLog, 'utf8'));

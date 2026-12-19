@@ -6,6 +6,36 @@ import { git, runPi } from './shell.mjs';
 import { fillPrompt, taskSection } from './prompt.mjs';
 import { say } from './say.mjs';
 
+// A diff too big to attach (copied data, generated files, a lockfile) would fill the
+// reviewer's context. Then attach the smallest files' diffs up to the budget and
+// list the rest with their size: the reviewer reads those with its tools if needed.
+export const MAX_REVIEW_DIFF = 200_000;   // chars
+export function fitDiff(diff, diffFile, base, skip) {
+  if (diff.length <= MAX_REVIEW_DIFF) return { file: diffFile, note: `The attached file ${diffFile} is the full diff for this task.` };
+  // -z: paths unquoted, NUL-ended; --no-renames: one path per entry.
+  const files = git('--no-pager', 'diff', '--cached', '--numstat', '-z', '--no-renames', base, '--', '.', ...skip).split('\0').filter(Boolean)
+    .map((l) => { const [a, d, ...p] = l.split('\t'); return { path: p.join('\t'), lines: (Number(a) || 0) + (Number(d) || 0), binary: a === '-' }; })
+    .sort((x, y) => x.lines - y.lines);
+  const pick = (paths) => (paths.length ? git('--no-pager', 'diff', '--cached', '--no-renames', base, '--', ...paths.map((p) => `:(literal)${p}`)) : '');
+  let keep = files.filter((f) => !f.binary);
+  let part = pick(keep.map((f) => f.path));
+  while (part.length > MAX_REVIEW_DIFF && keep.length) {   // drop the biggest until it fits
+    keep = keep.slice(0, Math.max(0, Math.floor(keep.length * 0.8)));
+    part = pick(keep.map((f) => f.path));
+  }
+  const kept = new Set(keep.map((f) => f.path));
+  const left = files.filter((f) => !kept.has(f.path));
+  const partFile = diffFile.replace(/\.diff$/, '.part.diff');
+  writeFileSync(partFile, part + '\n');
+  const list = left.map((f) => `- ${f.path} (${f.binary ? 'binary' : `${f.lines} lines changed`})`);
+  return {
+    file: partFile,
+    note: `The full diff (${Math.round(diff.length / 1000)} KB, ${diffFile}) is too big to attach. Attached: ${partFile}, the diff of the ${keep.length} smallest files. Not attached (${left.length} files, biggest last):\n`
+      + `${list.length > 60 ? [...list.slice(0, 20), `- ... ${list.length - 40} more ...`, ...list.slice(-20)].join('\n') : list.join('\n')}\n`
+      + 'Check them with your tools as far as the task needs (e.g. that copied or generated files are what the task asks, and no code hides among them). Read the full diff in parts if you need it.',
+  };
+}
+
 // Returns { approve: true } or { approve: false, issues: '...' }.
 // The diff is from task.base (commit before the FIRST attempt), so the reviewer
 // sees the whole task's change, not just the latest retry.
@@ -15,18 +45,20 @@ export async function review({ n, plan, task, newGate = null }) {
   const diffFile = `${LOG_DIR}/iter-${n}.diff`;
   // Leave out the plan: the loop writes it (task state, last failure), not the worker.
   const skip = [PLAN_FILE, PLAN_MD].map((f) => `:(exclude)${f}`);
-  writeFileSync(diffFile, git('--no-pager', 'diff', '--cached', task.base, '--', '.', ...skip) + '\n');
+  const diff = git('--no-pager', 'diff', '--cached', task.base, '--', '.', ...skip);
+  writeFileSync(diffFile, diff + '\n');
+  const { file: attached, note } = fitDiff(diff, diffFile, task.base, skip);
 
   const prompt = [
     fillPrompt('reviewer.md', plan),
     `## Task under review\n${taskSection(task)}`,
-    `## The change\nThe attached file ${diffFile} is the full diff for this task.`,
+    `## The change\n${note}`,
     newGate && `## Test gate chosen by the worker\n\`${newGate}\`\nThe project had no test command; the worker picked this one, and the loop will run it after every later task. It passed just now. Check it against the project (CI config, Makefile, package.json scripts, README, ...): does it run the whole test suite, including the tests this task added? Reject a command that skips tests or always passes (e.g. \`true\`, \`|| true\`, a single file), or that misses checks the project's CI runs.`,
   ].filter(Boolean).join('\n\n');
 
   const logFile = `${LOG_DIR}/iter-${n}.review.log`;
   say.dim(`review log: ${logFile}`);
-  const code = await runPi(prompt, logFile, { model: REVIEW_MODEL, extra: [...READ_ONLY_PI_ARGS, `@${diffFile}`] });
+  const code = await runPi(prompt, logFile, { model: REVIEW_MODEL, extra: [...READ_ONLY_PI_ARGS, `@${attached}`] });
 
   undoReviewerEdits();
 

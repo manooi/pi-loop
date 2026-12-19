@@ -133,7 +133,7 @@ These are guesses from the text, so check the summary `plan FILE` prints and fix
 5. **Commit**: `NNN loop NN: Tx PASS|FAIL (reason)` (work folder number, then the loop number within it). The commit includes the folder's updated plan and notes. On PASS the task is done, and its box in `spec.md` (from `plan FILE`) is ticked in the same commit. On FAIL the reason is saved for the next attempt, even across restarts.
 6. **Log**: a row in the folder's `summary.tsv`.
 
-It stops when all tasks are done, at a manual task, when the same task fails `--max-retries` times (the last failure is printed), or when `--max-iters` is reached. It won't start with uncommitted changes outside `pil/` (it allows the `.gitignore` lines it adds).
+It stops when all tasks are done, at a manual task, when the same task fails `--max-retries` times (the last failure is printed), or when `--max-iters` is reached. If pil itself fails during a loop (a git error, a bug), it stops with a short message, keeps the worker's changes in a commit (`loop NN: T3 ERROR`), and writes the details to `logs/iter-NN.error.log`. That's not counted as the task failing: run `pil` again to retry. Other crashes go to `logs/crash-*.log`. It won't start with uncommitted changes outside `pil/` (it allows the `.gitignore` lines it adds).
 
 ## Orchestrator mode (`--orchestrator`)
 

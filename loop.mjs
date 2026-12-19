@@ -9,9 +9,25 @@
 //
 // Options: pil --help. Helpers live in controller/. Only Node built-ins.
 
-import { COMMAND, ensureState } from './controller/config.mjs';
+import { appendFileSync } from 'node:fs';
+import { COMMAND, LOG_DIR, ensureState } from './controller/config.mjs';
 import { run } from './controller/run.mjs';
 import { initConfig, list, mark, plan, spec, status } from './controller/commands.mjs';
 
-ensureState();
-await { run, spec, plan, list, status, mark, 'init-config': initConfig }[COMMAND]();
+try {
+  ensureState();
+  await { run, spec, plan, list, status, mark, 'init-config': initConfig }[COMMAND]();
+} catch (err) {
+  // A bug or a failed command in pil itself: short message, full stack in a log.
+  const first = String(err?.message ?? err).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' ') || 'unknown error';
+  let where = '';
+  try {
+    if (LOG_DIR) {
+      const file = `${LOG_DIR}/crash-${new Date().toISOString().replace(/[:.]/g, '-')}.log`;
+      appendFileSync(file, `pil ${process.argv.slice(2).join(' ')}\n${err?.stack ?? err}\n`);
+      where = `\nDetails: ${file}`;
+    }
+  } catch { /* no log folder: print the stack instead */ }
+  console.error(`\x1b[31m✘ pil ${COMMAND} failed: ${first}\x1b[0m${where || `\n${err?.stack ?? err}`}`);
+  process.exitCode = 1;
+}
