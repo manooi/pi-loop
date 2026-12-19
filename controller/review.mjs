@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { LOG_DIR, READ_ONLY_PI_ARGS, REVIEW_MODEL } from './config.mjs';
 import { git, runPi } from './shell.mjs';
-import { contextSection, fillPrompt, taskSection } from './prompt.mjs';
+import { fillPrompt, taskSection } from './prompt.mjs';
 import { say } from './say.mjs';
 
 // Returns { approve: true } or { approve: false, issues: '...' }.
@@ -16,7 +16,6 @@ export async function review({ n, plan, task }) {
 
   const prompt = [
     fillPrompt('reviewer.md', plan),
-    contextSection(),
     `## Task under review\n${taskSection(task)}`,
     `## The change\nThe attached file ${diffFile} is the full diff for this task.`,
   ].filter(Boolean).join('\n\n');

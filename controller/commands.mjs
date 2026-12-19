@@ -1,10 +1,10 @@
-// The other commands: spec, plan, import, status, mark.
+// The other commands: spec, plan, import, status, mark, init-config.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, relative, resolve } from 'node:path';
 import {
-  APPEND, ARGS, CALLER_CWD, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, die,
+  APPEND, ARGS, CALLER_CWD, CONFIG_FILE, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, die, configText,
 } from './config.mjs';
 import { KINDS, TESTS, findTask, importMarkdown, loadPlan, openTasks, renderPlan, tasksFromPlanner } from './plan.mjs';
 import { markDone, readPlan, specPath, writePlan } from './store.mjs';
@@ -138,3 +138,12 @@ export function mark() {
   if (state === 'done' && task.raw != null) say.dim(`Ticked in ${plan.source} too; the next loop's commit includes it.`);
 }
 
+
+// ── init-config ─────────────────────────────────────────────────────
+// Write every run option to config.json: flags given now, else what's there, else defaults.
+export function initConfig() {
+  const had = existsSync(CONFIG_FILE);
+  writeFileSync(CONFIG_FILE, configText());
+  console.log(readFileSync(CONFIG_FILE, 'utf8').trimEnd());
+  say.ok(`${had ? 'Updated' : 'Wrote'} ${CONFIG_FILE}. Each option has a comment; flags still override it.`);
+}

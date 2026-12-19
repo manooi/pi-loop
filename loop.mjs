@@ -10,7 +10,7 @@
 
 import { COMMAND, ensureState } from './controller/config.mjs';
 import { run } from './controller/run.mjs';
-import { importFile, mark, plan, spec, status } from './controller/commands.mjs';
+import { importFile, initConfig, mark, plan, spec, status } from './controller/commands.mjs';
 
 ensureState();
-await { run, spec, plan, import: importFile, status, mark }[COMMAND]();
+await { run, spec, plan, import: importFile, status, mark, 'init-config': initConfig }[COMMAND]();

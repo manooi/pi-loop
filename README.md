@@ -31,10 +31,14 @@ pi-loop                              # one task per loop until done; rerun to re
 pi-loop status                       # checkboxes + last failures
 ```
 
-Per-project defaults go in `.pi-loop/config.json`, using the same names as the flags:
+Per-project defaults go in `.pi-loop/config.json`. `pi-loop init-config` writes every option there with a `//` comment saying what it does and which flag overrides it (flags you pass get saved, existing values are kept, `null` = default). Loop options sit at the top level; reviewer and orchestrator options are grouped (`--orch-model` ↔ `orchestrator.model`, `--no-review` ↔ `review.enabled: false`). The file may hold `//` and `/* */` comments. Flags on a run still override it:
 
 ```json
-{ "test-cmd": "pnpm gates --base {base}", "orchestrator": true, "model": "deepseek/deepseek-v4.1-flash-1214" }
+{
+  "test-cmd": "pnpm gates --base {base}",
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "orchestrator": { "enabled": true, "max-calls": 40 }
+}
 ```
 
 ### Commands
@@ -47,6 +51,7 @@ Per-project defaults go in `.pi-loop/config.json`, using the same names as the f
 | `pi-loop import FILE` | A markdown checklist becomes the plan, and the file itself is the spec. Inside the repo, its boxes get ticked as tasks pass. Outside the repo, it's copied into `.pi-loop/`. |
 | `pi-loop status` | Show the plan and last failures. |
 | `pi-loop mark ID STATE` | Fix a task: `done`, `open`, `manual`, `code`, `red-ok`, `green`. |
+| `pi-loop init-config` | Write `.pi-loop/config.json` with every run option. Flags passed with it are saved; existing values are kept. |
 
 ### Run options
 
@@ -57,12 +62,13 @@ pi-loop --model sonnet --review-model gpt-5   # coder and reviewer models (any `
 pi-loop --max-iters 3 --max-retries 3    # stop after 3 loops; 3 attempts per task
 pi-loop --test-cmd "npm test -- billing" # command that must pass (default `npm test --silent`)
 pi-loop --test-cmd "pnpm gates --base {base}"   # {base} = commit before the task's first attempt
-pi-loop --context docs/AGENT.md          # project notes for every prompt (default CONTEXT.md, if present)
 pi-loop --no-review                      # skip the reviewer
 pi-loop --orchestrator                   # a long-lived agent picks tasks + writes briefs (see below)
 pi-loop --allow-dirty                    # start with uncommitted changes (they go into the first commit)
 pi-loop --help                           # all options
 ```
+
+Project notes (stack, commands, layout) belong in the repo's `AGENTS.md` / `CLAUDE.md`: pi loads them for every agent the loop starts. What agents learn while building goes in `.pi-loop/progress.md`, which every prompt includes.
 
 ## The plan
 
@@ -85,7 +91,7 @@ These are guesses from the text, so check the import's summary and fix tasks wit
 ## What one loop does
 
 1. **Pick**: the first open task, or the orchestrator's choice. The loop stops at a manual task.
-2. **Run**: `pi -p --no-session` with `prompts/worker.md`, the project context, the task, and on a retry why the last attempt failed.
+2. **Run**: `pi -p --no-session` with `prompts/worker.md`, the task, and on a retry why the last attempt failed.
 3. **Verify**: something changed, and the test command passes (skipped for red-ok tasks).
 4. **Review**: a second pi run with read-only tools (`--tools read,grep,find,ls --no-mcp`) reads the task's whole diff with `prompts/reviewer.md`. It answers `VERDICT: APPROVE`, or `VERDICT: CHANGES` plus issues. Any edits it makes are thrown away.
 5. **Commit**: `loop NN: Tx PASS|FAIL (reason)`. On PASS the task is done, and its box in an imported source file is ticked in the same commit. On FAIL the reason is saved for the next attempt, even across restarts.
