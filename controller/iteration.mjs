@@ -1,9 +1,9 @@
 // One loop iteration: run pi → verify (changes + tests + review) → mark done → commit → report.
 
 import { readFileSync } from 'node:fs';
-import { LOG_DIR, MODEL, REVIEW, STATE, TEST_CMD, WORK } from './config.mjs';
+import { LOG_DIR, MODEL, REVIEW, STATE, WORK } from './config.mjs';
 import { say } from './say.mjs';
-import { git, runPi, runTests } from './shell.mjs';
+import { gateCommand, git, runPi, runTests } from './shell.mjs';
 import { review } from './review.mjs';
 import { markDone, writePlan } from './store.mjs';
 import { appendSummary } from './summary.mjs';
@@ -21,10 +21,19 @@ const fail = (reason, feedback = reason) => ({ status: 'FAIL', reason, feedback 
 // Last lines of a log file, for retry feedback.
 const tail = (file, lines = 60) => readFileSync(file, 'utf8').trimEnd().split('\n').slice(-lines).join('\n');
 
+// The worker's "GATE: <command>" line (asked for while the plan has no gate), or null.
+export function parseGateLine(output) {
+  const m = [...output.matchAll(/^\s*\**GATE:\**\s*(.+?)\s*$/gm)].at(-1);
+  const cmd = m?.[1].replace(/^`+|`+$/g, '').trim();
+  return cmd || null;
+}
+
 // Never trust the agent's word. Checks run in order; first failure wins.
 // On failure, `feedback` is what the next attempt is told.
-async function verify({ n, plan, task, piCode }) {
+//   gate: the test command (the plan's, or the one this worker just found)
+async function verify({ n, plan, task, piCode, gate, newGate }) {
   if (piCode !== 0) return fail(`pi exit ${piCode}`);
+  if (!gate) return fail('no gate', 'You did not end your answer with a `GATE: <command>` line. Find how this project runs its full checks (see "Test gate" in the instructions), and report it.');
 
   git('add', '-A');
   // pil/ doesn't count: the loop writes plan.json there, and notes alone aren't the task.
@@ -32,17 +41,17 @@ async function verify({ n, plan, task, piCode }) {
 
   if (task.tests === 'red-ok') {
     say.dim(`${task.id} is red-ok: tests may fail, skipping the test gate`);
-  } else if (!TEST_CMD || TEST_CMD === 'none') {
-    say.dim('no test gate: skipping the tests');
+  } else if (gate === 'none') {
+    say.dim('gate is "none": skipping the tests');
   } else {
     const testLog = `${LOG_DIR}/iter-${n}.test.log`;
-    if (!runTests(testLog, task.base)) {
-      return fail('tests failed', `\`${TEST_CMD.replaceAll('{base}', task.base)}\` failed. Last lines of output:\n\`\`\`\n${tail(testLog)}\n\`\`\``);
+    if (!runTests(gate, testLog, task.base)) {
+      return fail('tests failed', `\`${gateCommand(gate, task.base)}\` failed. Last lines of output:\n\`\`\`\n${tail(testLog)}\n\`\`\``);
     }
   }
 
   if (REVIEW) {
-    const verdict = await review({ n, plan, task });
+    const verdict = await review({ n, plan, task, newGate });
     if (!verdict.approve) return fail('review: changes needed', `An independent reviewer rejected the change:\n\n${verdict.issues}`);
   }
   return pass;
@@ -70,9 +79,14 @@ function report(n, task, { status, reason }, secs, files) {
 export async function runIteration({ n, plan, task, prompt, agentLog }) {
   const start = Date.now();
   const piCode = await runPi(prompt, agentLog, { model: MODEL });
-  const result = await verify({ n, plan, task, piCode });
+  // No gate yet: this worker was asked to find it. Kept only if the task passes
+  // (tests with it, and the reviewer accepts it); otherwise the next attempt looks again.
+  const newGate = plan.gate ? null : parseGateLine(readFileSync(agentLog, 'utf8'));
+  if (newGate) say.dim(`worker's test gate: ${newGate}`);
+  const result = await verify({ n, plan, task, piCode, gate: plan.gate ?? newGate, newGate });
   const secs = Math.round((Date.now() - start) / 1000);
 
+  if (result.status === 'PASS' && newGate) { plan.gate = newGate; say.ok(`test gate saved: ${newGate} ("gate" in the plan)`); }
   if (result.status === 'PASS') markDone(plan, task);
   else { task.lastFailure = result.feedback; writePlan(plan); }
 

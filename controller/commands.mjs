@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import {
-  APPEND, ARGS, CALLER_CWD, CONFIG_FILE, TEST_CMD, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
+  APPEND, ARGS, CALLER_CWD, CONFIG_FILE, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
   die, configText, listWorks, newWork, requireWork, setWork, slugify,
 } from './config.mjs';
 import { KINDS, TESTS, findTask, importMarkdown, loadPlan, openTasks, renderPlan, tasksFromPlanner } from './plan.mjs';
@@ -101,9 +101,8 @@ function parsePlannerJson(output) {
 
 // Which command will gate the tasks, and how to change it.
 function gateNote(plan) {
-  if (TEST_CMD) return say.dim(`test gate: ${TEST_CMD} (from --test-cmd / ${CONFIG_FILE}; it overrides the plan's${plan.gate ? ` "${plan.gate}"` : ''})`);
-  if (plan.gate) return say.dim(`test gate: ${plan.gate} (planner's pick, in ${PLAN_FILE}: "gate"). Wrong? Edit it there, or set --test-cmd / "test-cmd" in ${CONFIG_FILE}.`);
-  say.fail(`No test gate: tasks pass on the reviewer alone. Set "gate" in ${PLAN_FILE}, or --test-cmd / "test-cmd" in ${CONFIG_FILE}.`);
+  if (plan.gate) return say.dim(`test gate: ${plan.gate} (planner's pick, "gate" in ${PLAN_FILE}; edit it there if wrong)`);
+  say.dim(`test gate: not known yet. The first worker finds it, the reviewer checks it, and it's saved as "gate" in ${PLAN_FILE}.`);
 }
 
 // ── plan FILE ───────────────────────────────────────────────────────

@@ -9,7 +9,8 @@ import { say } from './say.mjs';
 // Returns { approve: true } or { approve: false, issues: '...' }.
 // The diff is from task.base (commit before the FIRST attempt), so the reviewer
 // sees the whole task's change, not just the latest retry.
-export async function review({ n, plan, task }) {
+//   newGate: the test command the worker found this task (no gate before), or null
+export async function review({ n, plan, task, newGate = null }) {
   git('add', '-A');   // stage everything so the diff includes new files (logs are git-ignored)
   const diffFile = `${LOG_DIR}/iter-${n}.diff`;
   // Leave out the plan: the loop writes it (task state, last failure), not the worker.
@@ -20,6 +21,7 @@ export async function review({ n, plan, task }) {
     fillPrompt('reviewer.md', plan),
     `## Task under review\n${taskSection(task)}`,
     `## The change\nThe attached file ${diffFile} is the full diff for this task.`,
+    newGate && `## Test gate chosen by the worker\n\`${newGate}\`\nThe project had no test command; the worker picked this one, and the loop will run it after every later task. It passed just now. Check it against the project (CI config, Makefile, package.json scripts, README, ...): does it run the whole test suite, including the tests this task added? Reject a command that skips tests or always passes (e.g. \`true\`, \`|| true\`, a single file), or that misses checks the project's CI runs.`,
   ].filter(Boolean).join('\n\n');
 
   const logFile = `${LOG_DIR}/iter-${n}.review.log`;

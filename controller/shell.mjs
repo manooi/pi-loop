@@ -2,7 +2,6 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, writeFileSync } from 'node:fs';
-import { TEST_CMD } from './config.mjs';
 
 // Run git; return stdout (trailing newline removed). Throws if git fails.
 export function git(...args) {
@@ -24,13 +23,12 @@ export function hasCommits() {
   return spawnSync('git', ['rev-parse', 'HEAD']).status === 0;
 }
 
-// Run the test command (--test-cmd), saving all output to logFile.
+// Run the work folder's test command (the plan's gate), saving all output to logFile.
 // {base} in it → the commit before this task (e.g. "pnpm gates --base {base}").
-// Returns true if it passes. npm with no package.json yet → nothing to test → pass.
-// Callers skip it while TEST_CMD is null or "none" (see run.mjs).
-export function runTests(logFile, base) {
-  if (TEST_CMD.startsWith('npm ') && !existsSync('package.json')) return true;
-  const r = spawnSync(TEST_CMD.replaceAll('{base}', base), { shell: true, encoding: 'utf8' });
+// Returns true if it passes.
+export const gateCommand = (gate, base) => gate.replaceAll('{base}', base);
+export function runTests(gate, logFile, base) {
+  const r = spawnSync(gateCommand(gate, base), { shell: true, encoding: 'utf8' });
   writeFileSync(logFile, (r.stdout ?? '') + (r.stderr ?? ''));
   return r.status === 0;
 }

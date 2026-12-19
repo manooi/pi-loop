@@ -59,7 +59,6 @@ Per-project defaults go in `pil/config.json`, which every work folder shares. `p
 
 ```json
 {
-  "test-cmd": "pnpm gates --base {base}",
   "model": "deepseek/deepseek-v4.1-flash-1214",
   "orchestrator": { "enabled": true, "max-calls": 40 }
 }
@@ -86,9 +85,6 @@ pil --step                               # pause after each loop: inspect, then 
 pil --dry-run                            # print the next prompt, don't call pi
 pil --model sonnet --review-model gpt-5       # coder and reviewer models (any `pi --model` pattern)
 pil --max-iters 3 --max-retries 3        # stop after 3 loops; 3 attempts per task
-pil --test-cmd "npm test -- billing" # command that must pass (default: the plan's gate, see below)
-pil --test-cmd "pnpm gates --base {base}"       # {base} = commit before the task's first attempt
-pil --test-cmd none                      # no test gate (the reviewer still checks each task)
 pil --no-review                          # skip the reviewer
 pil --orchestrator                       # a long-lived agent picks tasks + writes briefs (see below)
 pil --allow-dirty                        # start with uncommitted changes (they go into the first commit)
@@ -97,9 +93,12 @@ pil --help                               # all options
 
 ### The test command
 
-pil doesn't assume a stack. `pil plan` (no FILE) has the planner, which reads the repo anyway, also pick the gate: the one command that must pass after every task. It looks at what CI runs, `AGENTS.md` / `README.md`, task runners (`Makefile`, `package.json` scripts, `pyproject.toml`, `Cargo.toml`, ...) and the lockfile, and answers e.g. `make check` or `pnpm test`. For a new project it picks the command its first task sets up. The gate goes in the work folder's `plan.json` (`"gate"`) and shows at the top of `plan.md`. `pil plan` prints it; edit `plan.json` if it's wrong.
+pil doesn't assume a stack and has no test-command setting. Each work folder has a gate: one command that must pass after every task, kept as `"gate"` in its `plan.json` and shown at the top of `plan.md`. An agent works it out:
 
-Order: `--test-cmd`, then `"test-cmd"` in `pil/config.json` (both override every folder's gate), then the folder's `"gate"`. `"none"` turns the test gate off. With none of them set (e.g. after `pil plan FILE`), the test gate is skipped with a warning and only the reviewer checks tasks. pil runs the command itself: the agent that wrote the code never decides whether it passed.
+- **`pil plan`**: the planner, which reads the repo anyway, picks it from what CI runs, `AGENTS.md` / `README.md`, task runners (`Makefile`, `package.json` scripts, `pyproject.toml`, `Cargo.toml`, ...) and the lockfile. For a new project it picks the command its first task sets up.
+- **`pil plan FILE`**, or the planner couldn't tell: the first worker is asked to find it (or set one up), run it, and end with `GATE: <command>`. pil runs that command, and the reviewer checks the choice: it rejects a command that skips tests, always passes, or misses what CI runs. It's saved only when the task passes; otherwise the next attempt looks again.
+
+pil runs the gate itself; the agent that wrote the code never decides whether it passed. `{base}` in it = the commit before the task (`pnpm gates --base {base}`). Edit `"gate"` in `plan.json` to change it; `"none"` turns the test gate off. A `"test-cmd"` left in `pil/config.json` by an older version is ignored with a warning; `pil init-config` removes it.
 
 Project notes (stack, commands, layout) belong in the repo's `AGENTS.md` / `CLAUDE.md`: pi loads them for every agent the loop starts. What agents learn while building goes in the work folder's `progress.md`, which every prompt includes.
 
@@ -125,7 +124,7 @@ These are guesses from the text, so check the summary `plan FILE` prints and fix
 
 1. **Pick**: the first open task, or the orchestrator's choice. The loop stops at a manual task.
 2. **Run**: `pi -p --no-session` with `prompts/worker.md`, the task, and on a retry why the last attempt failed.
-3. **Verify**: something outside `pil/` changed, and the test command passes (skipped for red-ok tasks, `--test-cmd none`, and when no gate is set).
+3. **Verify**: something outside `pil/` changed, and the test command passes (skipped for red-ok tasks and `"gate": "none"`). With no gate yet, the worker's `GATE:` line is the command; no line → FAIL.
 4. **Review**: a second pi run with read-only tools (`--tools read,grep,find,ls --no-mcp`) reads the task's whole diff with `prompts/reviewer.md`. It answers `VERDICT: APPROVE`, or `VERDICT: CHANGES` plus issues. Any edits it makes are thrown away.
 5. **Commit**: `NNN loop NN: Tx PASS|FAIL (reason)` (work folder number, then the loop number within it). The commit includes the folder's updated plan and notes. On PASS the task is done, and its box in `spec.md` (from `plan FILE`) is ticked in the same commit. On FAIL the reason is saved for the next attempt, even across restarts.
 6. **Log**: a row in the folder's `summary.tsv`.

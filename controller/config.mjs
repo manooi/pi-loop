@@ -38,9 +38,6 @@ Run options:
   --model PATTERN      pi model for every agent         (default: pi's default)
   --review-model P     pi model for the reviewer        (default: same as --model)
   --no-review          skip the reviewer step
-  --test-cmd CMD       command that must pass; {base} = commit before the task
-                       (default: the gate \`pil plan\` chose for the work folder;
-                       "none" = no test gate)
   --orchestrator       one long-lived agent picks tasks and writes briefs
   --orch-model P       pi model for the orchestrator    (default: same as --model)
   --orch-session ID    orchestrator session             (default: the last one, else new)
@@ -54,7 +51,10 @@ Run options:
 
 Defaults for run options can go in pil/config.json (pil init-config writes
 them all, with comments):
-  { "test-cmd": "pnpm gates --base {base}", "orchestrator": { "enabled": true } }`;
+  { "model": "sonnet", "orchestrator": { "enabled": true } }
+
+The test command (the gate) is per work folder, in its plan.json: the planner
+picks it, or the first worker finds it and the reviewer checks it.`;
 
 const OPTIONS = {
   'max-iters':    { type: 'string' },
@@ -62,7 +62,6 @@ const OPTIONS = {
   model:          { type: 'string' },
   'review-model': { type: 'string' },
   review:         { type: 'boolean' },   // --no-review turns it off
-  'test-cmd':     { type: 'string' },
   orchestrator:   { type: 'boolean' },
   'orch-model':   { type: 'string' },
   'orch-session': { type: 'string' },
@@ -80,7 +79,7 @@ const OPTIONS = {
 };
 const DEFAULTS = {
   'max-iters': 12, 'max-retries': 2, model: '', review: true,
-  'test-cmd': null, orchestrator: false,   // null = the plan's gate
+  orchestrator: false,
   'allow-dirty': false, step: false, 'dry-run': false,
 };
 const COMMANDS = ['run', 'spec', 'plan', 'list', 'status', 'mark', 'init-config'];
@@ -244,9 +243,6 @@ function readJson(file, fallback) {
 // a flag maps to one path (--orch-model ↔ orchestrator.model).
 const CONFIG = [
   ['model',            'model',                    'pi model for every agent ("" = pi\'s default), e.g. "deepseek/deepseek-v4.1-flash-1214".'],
-  ['test-cmd',         'test-cmd',                 'Command that must pass for a task to be done. {base} = commit before the task.\n'
-    + 'null = each work folder\'s gate, picked by the planner (pil plan) and kept in its plan.json.\n'
-    + '"none" = no test gate (the reviewer still checks each task).'],
   ['max-iters',        'max-iters',                'Max loops in one run.'],
   ['max-retries',      'max-retries',              'Attempts per task in one run before the loop stops.'],
   ['allow-dirty',      'allow-dirty',              'Start even with uncommitted changes (they go into the first loop\'s commit).'],
@@ -271,6 +267,10 @@ function readConfig() {
   const raw = readJson(CONFIG_FILE, {});
   const paths = new Set(CONFIG.map(([, path]) => path));
   if (!isObject(raw)) die(`${CONFIG_FILE}: must be an object`);
+  if ('test-cmd' in raw) {   // older versions: the gate is in each work folder's plan.json now
+    console.error(`${CONFIG_FILE}: "test-cmd" is no longer used (ignored). Each work folder's plan.json has its "gate". \`pil init-config\` removes the key.`);
+    delete raw['test-cmd'];
+  }
   for (const [key, value] of Object.entries(raw)) {
     if (key in GROUPS) {
       if (!isObject(value)) die(`${CONFIG_FILE}: "${key}" must be an object`);
@@ -324,9 +324,6 @@ export const MAX_RETRIES  = positiveInt('max-retries');
 export const MODEL        = opt('model');
 export const REVIEW_MODEL = opt('review-model') ?? MODEL;
 export const REVIEW       = opt('review');
-// Flag / config.json, else run() sets the plan's gate; null = none known; "none" = no test gate.
-export let TEST_CMD       = opt('test-cmd') === 'none' ? 'none' : opt('test-cmd') || null;
-export function setTestCmd(cmd) { TEST_CMD = cmd; }
 export const ORCHESTRATOR = opt('orchestrator');
 export const ORCH_MODEL   = opt('orch-model') ?? MODEL;
 export const ALLOW_DIRTY  = opt('allow-dirty');

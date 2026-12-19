@@ -16,6 +16,7 @@ You only have read/search tools. Read the project code as needed so tasks name r
 - Prefer one existing entry point (`make check`, `pnpm test`, `cargo test`, `uv run pytest`); join needed steps with `&&`. Non-interactive, no watch mode, no deploys or secrets.
 - No tests yet (new project): pick the command your plan sets up, and make the first task create it.
 - A script that checks only what changed may use `{base}` (the commit before the task), e.g. `pnpm gates --base {base}`.
+- Can't tell? Use `""`: the first worker finds it and the reviewer checks it.
 {existing}
 ## Answer format
 Think as much as you need, then end with ONE fenced json block, a JSON object:
