@@ -23,8 +23,12 @@ Commands:
                        No idea: improve the current folder's spec
   plan FILE            new folder from your markdown checklist: FILE moves in as spec.md,
                        its "- [ ]" boxes are the tasks (ticked there as tasks pass)
-  plan                 pi turns the folder's spec.md into tasks
-                       (--replace or --append if it has a plan)
+  plan                 plan the folder's spec.md with pi, interactively: it shows the
+                       tasks, you say what to change, exit pi to save. Run again to
+                       refine (done tasks stay done). --replace: start over.
+                       --print: no questions (needs --replace if it has a plan)
+  plan adjust          change the current plan with pi: add, reorder, split, reword,
+                       drop. It sees why the loop is stuck, if it is
   list                 all work folders and how far each one is
   status               show the plan and last failures
   mark ID STATE        STATE: done | open | manual | code | red-ok | green
@@ -73,7 +77,6 @@ const OPTIONS = {
   'dry-run':      { type: 'boolean' },
   print:          { type: 'boolean' },   // spec
   replace:        { type: 'boolean' },   // plan
-  append:         { type: 'boolean' },   // plan
   work:           { type: 'string', short: 'w' },   // which work folder
   help:           { type: 'boolean', short: 'h' },
 };
@@ -331,7 +334,6 @@ export const STEP         = opt('step');
 export const DRY_RUN      = opt('dry-run');
 export const PRINT        = flags.print ?? false;
 export const REPLACE      = flags.replace ?? false;
-export const APPEND       = flags.append ?? false;
 
 // Work folder: --work, else the newest one with open tasks (or no plan yet).
 export const WORK_FLAG = flags.work;

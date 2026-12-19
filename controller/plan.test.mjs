@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  completeTask, importMarkdown, renderPlan, splitTask, tasksFromPlanner, tickSource, workableTasks,
+  completeTask, draftOf, importMarkdown, renderPlan, splitTask, tasksFromDraft, tasksFromPlanner, tickSource, workableTasks,
 } from './plan.mjs';
 
 const DOC = `# Feature
@@ -120,4 +120,30 @@ test('render: phases, boxes, tags, checkpoints', () => {
 test('tasksFromPlanner: numbering continues, bad items dropped, unknown kinds default', () => {
   const t = tasksFromPlanner([{ desc: ' a ' }, { desc: '' }, null, { desc: 'b', kind: 'weird', tests: 'red-ok' }], [{ id: 'T7' }, { id: 'T2a' }]);
   assert.deepEqual(t.map((x) => [x.id, x.desc, x.kind, x.tests]), [['T8', 'a', 'code', 'green'], ['T9', 'b', 'code', 'red-ok']]);
+});
+
+test('tasksFromDraft: known ids keep state, edits apply, new ones numbered, order from draft', () => {
+  const old = [
+    { id: 'T1', desc: 'a', phase: null, status: 'done', kind: 'code', tests: 'green', checkpoint: null, line: 3, raw: '- [x] a', base: 'abc', lastFailure: null },
+    { id: 'T2', desc: 'b', phase: null, status: 'open', kind: 'code', tests: 'green', checkpoint: null, line: null, raw: null, base: null, lastFailure: 'boom' },
+    { id: 'T3', desc: 'c', phase: null, status: 'open', kind: 'code', tests: 'green', checkpoint: null, line: null, raw: null, base: null, lastFailure: null },
+  ];
+  const draft = draftOf({ gate: 'make', tasks: old });
+  assert.equal(draft.gate, 'make');
+  assert.equal(draft.tasks[0].base, undefined);   // loop state stays out of the draft
+  const items = [
+    { id: 'T2', desc: ' b, smaller ', kind: 'manual', status: 'done' },   // status can't be changed here
+    { desc: 'new one' },
+    { id: 'T1', desc: 'a' },
+    { id: 'T9', desc: 'unknown id → new' },
+    { desc: '' },
+  ];   // T3 dropped
+  const t = tasksFromDraft(items, old);
+  assert.deepEqual(t.map((x) => [x.id, x.desc, x.status, x.kind]), [
+    ['T2', 'b, smaller', 'open', 'manual'], ['T4', 'new one', 'open', 'code'], ['T1', 'a', 'done', 'code'], ['T5', 'unknown id → new', 'open', 'code'],
+  ]);
+  assert.equal(t[0].lastFailure, null);   // reworded → the old failure no longer applies
+  assert.equal(tasksFromDraft([{ id: 'T2', desc: 'b', kind: 'manual' }], old)[0].lastFailure, 'boom');   // same text → kept
+  assert.equal(t[2].base, 'abc');
+  assert.equal(t[2].raw, '- [x] a');
 });

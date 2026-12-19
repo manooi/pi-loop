@@ -4,10 +4,10 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import {
-  APPEND, ARGS, CALLER_CWD, CONFIG_FILE, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
+  ARGS, CALLER_CWD, CONFIG_FILE, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, PROGRESS, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
   die, configText, listWorks, newWork, requireWork, setWork, slugify,
 } from './config.mjs';
-import { KINDS, TESTS, findTask, importMarkdown, loadPlan, openTasks, renderPlan, tasksFromPlanner } from './plan.mjs';
+import { KINDS, TESTS, draftOf, findTask, importMarkdown, loadPlan, openTasks, renderPlan, tasksFromDraft, tasksFromPlanner } from './plan.mjs';
 import { markDone, readPlan, specPath, writePlan } from './store.mjs';
 import { fillPrompt } from './prompt.mjs';
 import { dirtyFiles, git, runPi, statusPath } from './shell.mjs';
@@ -37,12 +37,7 @@ export async function spec() {
   if (!PRINT) say.dim(`pi opens interactively. Answer its questions; it writes ${SPEC_FILE}. Exit pi when done.`);
   spawnSync('pi', args, { stdio: 'inherit' });
 
-  const changed = dirtyFiles().filter((l) => !before.has(l) && !statusPath(l).startsWith(`${STATE}/`));
-  if (changed.length) {
-    say.fail(`The spec writer changed files outside ${STATE}/ (it should not have):`);
-    console.log(changed.map((l) => `  ${l}`).join('\n'));
-    console.log('Check with `git status` / `git diff`, and undo what you don\'t want.');
-  }
+  warnOutside(before, 'The spec writer');
   if (!existsSync(SPEC_FILE)) {
     if (created) rmSync(WORK_DIR, { recursive: true, force: true });   // don't leave an empty folder
     die(`No ${SPEC_FILE} was written.`);
@@ -50,22 +45,38 @@ export async function spec() {
   say.ok(`Spec: ${SPEC_FILE}. Read it, edit it, then: pil plan`);
 }
 
+// An agent that may write only inside pil/ changed something else: say so.
+// before: `git status --porcelain` lines from before it ran.
+function warnOutside(before, who) {
+  const changed = dirtyFiles().filter((l) => !before.has(l) && !statusPath(l).startsWith(`${STATE}/`));
+  if (!changed.length) return;
+  say.fail(`${who} changed files outside ${STATE}/ (it should not have):`);
+  console.log(changed.map((l) => `  ${l}`).join('\n'));
+  console.log('Check with `git status` / `git diff`, and undo what you don\'t want.');
+}
+
 // ── plan ────────────────────────────────────────────────────────────
 // plan FILE: a markdown checklist is the plan (see planFromFile).
-// plan: a read-only pi run turns the work folder's spec.md into tasks (a JSON array at the end).
+// plan: pi plans the work folder's spec.md with you, interactively (planChat).
+// plan adjust: the same, but only for a folder that has a plan (say so clearly).
+// plan --print: one read-only pi run, no questions (a JSON block at the end).
 export async function plan() {
+  if (ARGS[0] === 'adjust' && ARGS.length === 1) {
+    requireWork();
+    if (!loadPlan(PLAN_FILE)) die(`No plan in ${WORK_DIR}/ to adjust. Make one: pil plan`);
+    if (PRINT || REPLACE) die('pil plan adjust is interactive and keeps the plan: no --print or --replace.');
+    return planChat();
+  }
   if (ARGS.length) return planFromFile();
   requireWork();
+  if (!PRINT) return planChat();
   const existing = loadPlan(PLAN_FILE);
-  if (existing && !REPLACE && !APPEND) die(`${PLAN_FILE} exists. Use --replace (start over) or --append (add tasks for new parts of the spec).`);
+  if (existing && !REPLACE) die(`${PLAN_FILE} exists. Use --replace to plan it again from scratch, or drop --print to change it with pi.`);
   const specFile = existing?.source ?? SPEC_FILE;
   if (!existsSync(specFile)) die(`No spec at ${specFile}. Write one: pil spec "<idea>" (or by hand).`);
   say.dim(`work: ${WORK_DIR}/`);
 
-  const current = APPEND && existing
-    ? `\n## Existing tasks (keep them; add ONLY tasks for parts of the spec they don't cover — an empty array is fine)\n${existing.tasks.map((t) => `- [${t.status === 'done' ? 'x' : ' '}] ${t.id}: ${t.desc}`).join('\n')}\n`
-    : '';
-  const prompt = fillPrompt('planner.md', existing, { existing: current, spec: specFile });
+  const prompt = fillPrompt('planner.md', existing, { existing: '', spec: specFile, mode: fillPrompt('planner-print.md', existing) });
   const logFile = `${LOG_DIR}/plan-${Date.now()}.log`;
   say.dim(`planner log: ${logFile}`);
   const code = await runPi(prompt, logFile, { model: MODEL, extra: [...READ_ONLY_PI_ARGS, `@${specFile}`] });
@@ -74,15 +85,68 @@ export async function plan() {
   const answer = parsePlannerJson(readFileSync(logFile, 'utf8'));
   if (!answer) die(`planner gave no JSON task list (see ${logFile})`);
   const { tasks: items, gate } = answer;
-  const keep = APPEND && existing ? existing.tasks : [];
-  const tasks = tasksFromPlanner(items, keep);
-  if (!tasks.length && !keep.length) die(`planner returned no tasks (see ${logFile})`);
+  const tasks = tasksFromPlanner(items);
+  if (!tasks.length) die(`planner returned no tasks (see ${logFile})`);
 
-  const next = { source: specFile, gate: gate || existing?.gate || null, tasks: [...keep, ...tasks] };
+  const next = { source: specFile, gate: gate || existing?.gate || null, tasks };
   writePlan(next);
   console.log(renderPlan(next));
-  say.ok(`${tasks.length} task(s) ${APPEND ? 'added' : 'planned'}. Edit with \`pil mark\`, then run: pil`);
+  say.ok(`${tasks.length} task(s) planned. Change them with \`pil plan adjust\`, then run: pil`);
   gateNote(next);
+}
+
+// Interactive: pi talks the plan through with you and keeps it in a draft file
+// (git-ignored, in logs/). When you exit pi, the draft becomes plan.json: tasks it
+// kept by id keep their progress. --replace starts from an empty draft.
+async function planChat() {
+  const existing = loadPlan(PLAN_FILE);
+  const specFile = existing?.source ?? SPEC_FILE;
+  if (!existsSync(specFile)) die(`No spec at ${specFile}. Write one: pil spec "<idea>" (or by hand).`);
+  say.dim(`work: ${WORK_DIR}/`);
+
+  const draftFile = `${LOG_DIR}/plan-draft.json`;
+  const start = REPLACE || !existing ? { gate: existing?.gate ?? '', tasks: [] } : draftOf(existing);
+  writeFileSync(draftFile, JSON.stringify(start, null, 2) + '\n');
+  const stuck = REPLACE ? [] : openTasks(existing ?? { tasks: [] }).filter((t) => t.lastFailure);
+  const current = start.tasks.length
+    ? `\n## Current plan\n${draftFile} holds it now (${start.tasks.length} tasks, ${start.tasks.filter((t) => t.status === 'done').length} done). Change it with the user; don't start over unless they ask.\n`
+      + (existsSync(PROGRESS) ? `Notes the workers left: ${PROGRESS}.\n` : '')
+      + blockers(stuck)
+    : '';
+  const system = fillPrompt('planner.md', existing, { existing: current, spec: specFile, mode: fillPrompt('planner-chat.md', existing, { draft: draftFile }) });
+  const args = ['--append-system-prompt', system, '--tools', 'read,grep,find,ls,write', '--no-session'];
+  if (MODEL) args.push('--model', MODEL);
+  const ask = stuck.length ? `The loop is stuck on ${stuck.map((t) => t.id).join(', ')}. Show me the plan, why it's stuck, and how you would change the plan to get past it.`
+    : start.tasks.length ? 'Show me the current plan and what you would change.' : 'Plan this spec.';
+  args.push(`@${specFile}`, ask);
+
+  const before = new Set(dirtyFiles());
+  say.dim(`pi opens interactively. Talk the plan through; it keeps it in ${draftFile}. Exit pi to save it.`);
+  spawnSync('pi', args, { stdio: 'inherit' });
+  warnOutside(before, 'The planner');
+
+  let draft;
+  try { draft = JSON.parse(readFileSync(draftFile, 'utf8')); } catch (err) { die(`${draftFile}: ${err.message}. Plan not changed: run pil plan again.`); }
+  const items = Array.isArray(draft?.tasks) ? draft.tasks : [];
+  const tasks = tasksFromDraft(items, existing?.tasks ?? []);
+  if (!tasks.length) die(`No tasks in ${draftFile}. Plan not changed.`);
+  const gate = typeof draft.gate === 'string' && draft.gate.trim() ? draft.gate.trim() : null;
+
+  const dropped = (existing?.tasks ?? []).filter((t) => !tasks.some((x) => x.id === t.id));
+  const next = { source: specFile, gate, tasks };
+  writePlan(next);
+  console.log(renderPlan(next));
+  say.ok(`${tasks.length} task(s) saved to ${PLAN_FILE}${dropped.length ? ` (removed: ${dropped.map((t) => t.id).join(', ')})` : ''}. Run: pil`);
+  gateNote(next);
+}
+
+// Open tasks whose last attempt failed, with the failure (cut short), for the planner.
+const MAX_BLOCKER = 1500;
+function blockers(tasks) {
+  if (!tasks.length) return '';
+  const cut = (s) => (s.length > MAX_BLOCKER ? `${s.slice(0, MAX_BLOCKER)}\n[...cut]` : s);
+  return `\n## Blocked tasks\nThe loop failed on these. Help the user get past it: a task before it, a split, a rewording, making it manual, or dropping it. Rewording a task clears its failure.\n`
+    + tasks.map((t) => `\n### ${t.id}: ${t.desc}\n\`\`\`\n${cut(t.lastFailure)}\n\`\`\`\n`).join('');
 }
 
 // Last ```json block holding {"gate": "...", "tasks": [...]} (or just the array,
@@ -112,8 +176,7 @@ function gateNote(plan) {
 // tasks pass. A work folder's own spec.md is read again in place (needs --replace).
 function planFromFile() {
   const [file, ...extra] = ARGS;
-  if (extra.length) die('Usage: pil plan [FILE]');
-  if (APPEND) die('--append works only without FILE (it asks pi for tasks the spec still needs).');
+  if (extra.length) die('Usage: pil plan [FILE | adjust]');
   const abs = resolve(CALLER_CWD, file);
   if (!existsSync(abs)) die(`${abs} not found`);
   const tasks = importMarkdown(readFileSync(abs, 'utf8'));

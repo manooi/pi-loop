@@ -32,6 +32,7 @@ pil plan                                             # pi turns the spec into ta
 pil                                  # one task per loop until done; rerun to resume
 pil status                           # checkboxes + last failures
 pil list                             # every feature folder and how far it is
+pil plan adjust                      # stuck, or changed your mind: add, reorder, split tasks with pi
 ```
 
 ### Work folders
@@ -71,7 +72,8 @@ Per-project defaults go in `pil/config.json`, which every work folder shares. `p
 | `pil` / `pil run` | Build the open tasks. Resumes where it stopped, including the last failure's feedback and the orchestrator's session. |
 | `pil spec "<idea>"` | New work folder. Interactive pi (read tools + write) asks questions and writes its `spec.md`. `--print`: no questions. It warns if anything outside `pil/` changed. Without an idea, pi improves the current folder's spec. |
 | `pil plan FILE` | New work folder from your markdown file: the file moves in as `spec.md` (`git mv` if git tracks it; copied if it's outside the repo). Its text is the spec, each `- [ ]` box is a task, and boxes get ticked as tasks pass. Given a work folder's own `spec.md` with `--replace`, it plans that folder again. |
-| `pil plan` | No file: a read-only pi turns the current folder's `spec.md` into 3–8 tasks. `--replace` starts over; `--append` adds tasks for new parts of the spec. |
+| `pil plan` | No file: interactive pi plans the current folder's `spec.md` with you. It shows the gate and tasks; you say what to change ("split T3", "T5 is manual", "drop the docs task"); exit pi to save. Run it again any time to refine: it starts from the current plan, and tasks it keeps stay done. `--replace` starts from an empty plan. `--print`: one read-only run, no questions (needs `--replace` if there's a plan). |
+| `pil plan adjust` | Change the current plan with pi when you need to step in: add a task between two others, move one up, split, reword, make one manual, drop. It's `pil plan` that refuses to start without a plan. When the loop is stuck, pi sees the failing tasks' last failure and `progress.md`, and suggests how to get past it. Rewording a task clears its old failure, so the next worker starts clean. The loop's stop messages point here. |
 | `pil list` | Every work folder and how many of its tasks are done. `*` = the one commands use. |
 | `pil status` | Show the current folder's plan and last failures. |
 | `pil mark ID STATE` | Fix a task: `done`, `open`, `manual`, `code`, `red-ok`, `green`. |

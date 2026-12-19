@@ -19,7 +19,7 @@ function stopReason(plan) {
   if (open.length === 0) return { done: true, msg: 'All tasks done.' };
   if (workableTasks(plan).length === 0) {
     const t = open[0];   // first open task is manual
-    return { msg: `${t.id} is a manual task: ${t.desc}\nDo it, then run: pil mark ${t.id} done` };
+    return { msg: `${t.id} is a manual task: ${t.desc}\nDo it, then run: pil mark ${t.id} done (or change the plan: pil plan adjust)` };
   }
   return null;
 }
@@ -66,7 +66,7 @@ export async function run() {
         break;
       }
       const d = await decide(plan, report);
-      if (d.action === 'stop') { say.fail(`orchestrator stopped the loop: ${d.why}`); break; }
+      if (d.action === 'stop') { say.fail(`orchestrator stopped the loop: ${d.why}`); say.dim('To change the plan: pil plan adjust'); break; }
       if (d.action === 'split') { runs++; report = d.report; continue; }   // a split counts toward --max-iters
       ({ task, brief } = d);
     }
@@ -83,6 +83,7 @@ export async function run() {
     if (retries >= MAX_RETRIES) {
       say.fail(`${task.id} failed ${MAX_RETRIES} times — stopping. See ${LOG_DIR}/ (last failure below).`);
       console.log(feedback);
+      say.dim('Fix it by hand and run pil again, or change the plan: pil plan adjust');
       break;
     }
 
