@@ -1,11 +1,11 @@
-// One loop iteration: run pi → verify (tests + review) → commit → report.
+// One loop iteration: run pi → verify (changes + tests + review) → mark done → commit → report.
 
 import { readFileSync } from 'node:fs';
 import { LOG_DIR, MODEL, REVIEW, TEST_CMD } from './config.mjs';
 import { say } from './say.mjs';
-import { isChecked, uncheck } from './todo.mjs';
 import { git, runPi, runTests } from './shell.mjs';
 import { review } from './review.mjs';
+import { markDone, writePlan } from './store.mjs';
 import { appendSummary } from './summary.mjs';
 
 export function printBanner({ n, task, attempt, maxAttempts, agentLog }) {
@@ -23,22 +23,24 @@ const tail = (file, lines = 60) => readFileSync(file, 'utf8').trimEnd().split('\
 
 // Never trust the agent's word. Checks run in order; first failure wins.
 // On failure, `feedback` is what the next attempt is told.
-async function verify({ n, task, piCode, baseRef }) {
+async function verify({ n, plan, task, piCode }) {
   if (piCode !== 0) return fail(`pi exit ${piCode}`);
-  if (!isChecked(task.id)) return fail('task not checked off', 'You did not check the task off in TODO.md. Finish it, then check it off.');
 
-  const testLog = `${LOG_DIR}/iter-${n}.test.log`;
-  if (!runTests(testLog)) {
-    uncheck(task.id);   // reject the "done" claim so the task is retried
-    return fail('tests failed', `\`${TEST_CMD}\` failed. Last lines of output:\n\`\`\`\n${tail(testLog)}\n\`\`\``);
+  git('add', '-A');
+  if (!git('diff', '--cached', '--name-only', task.base)) return fail('no changes', 'You changed no files. Do the task.');
+
+  if (task.tests === 'red-ok') {
+    say.dim(`${task.id} is red-ok: tests may fail, skipping the test gate`);
+  } else {
+    const testLog = `${LOG_DIR}/iter-${n}.test.log`;
+    if (!runTests(testLog, task.base)) {
+      return fail('tests failed', `\`${TEST_CMD.replaceAll('{base}', task.base)}\` failed. Last lines of output:\n\`\`\`\n${tail(testLog)}\n\`\`\``);
+    }
   }
 
   if (REVIEW) {
-    const verdict = await review({ n, task, baseRef });
-    if (!verdict.approve) {
-      uncheck(task.id);
-      return fail('review: changes needed', `An independent reviewer rejected the change:\n\n${verdict.issues}`);
-    }
+    const verdict = await review({ n, plan, task });
+    if (!verdict.approve) return fail('review: changes needed', `An independent reviewer rejected the change:\n\n${verdict.issues}`);
   }
   return pass;
 }
@@ -60,11 +62,16 @@ function report(n, task, { status, reason }, secs, files) {
 }
 
 // Returns the verify result, so the main loop can pass `feedback` to a retry.
-export async function runIteration({ n, task, prompt, agentLog, baseRef }) {
+// PASS → task done (and its box ticked in the source file, in the same commit).
+// FAIL → lastFailure saved, so even a restarted run retries with the reason.
+export async function runIteration({ n, plan, task, prompt, agentLog }) {
   const start = Date.now();
   const piCode = await runPi(prompt, agentLog, { model: MODEL });
-  const result = await verify({ n, task, piCode, baseRef });
+  const result = await verify({ n, plan, task, piCode });
   const secs = Math.round((Date.now() - start) / 1000);
+
+  if (result.status === 'PASS') markDone(plan, task);
+  else { task.lastFailure = result.feedback; writePlan(plan); }
 
   const files = checkpoint(n, task, result);
   appendSummary({ n, id: task.id, status: result.status, secs, files });

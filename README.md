@@ -1,54 +1,109 @@
 # pi-loop
 
-An outer loop that drives the [pi](https://github.com/badlogic/pi-mono) coding agent to build a project **one task per iteration**. Each pass starts pi with a fresh context; all state lives on disk (`TODO.md`, `PROGRESS.md`, git).
-
-Current target: a zero-dependency **todo JSON API** (see `SPEC.md`).
+An outer loop that drives the [pi](https://github.com/badlogic/pi-mono) coding agent to build **any project** one task per loop. Each task gets a fresh pi; the tests and an independent reviewer decide when it's done; every loop is one git commit. The loop's state lives in `<project>/.pi-loop/`, which git ignores.
 
 ## Requirements
 - Node.js 24+
-- `pi` installed and logged in (`pi auth` — check with `pi --list-models`)
-- git
+- `pi` installed and logged in (`pi auth`; check with `pi --list-models`)
+- git (run pi-loop inside a git repo)
 
-## Run the loop
+## Install
 
 ```bash
-./loop.mjs                                  # run until all tasks are done
-./loop.mjs --step                           # pause after each loop — inspect, then Enter
-./loop.mjs --dry-run                        # print the next prompt, don't call pi
-./loop.mjs --model sonnet --review-model gpt-5   # coder and reviewer models (any `pi --model` pattern)
-./loop.mjs --max-iters 3 --max-retries 3    # stop after 3 loops; 3 attempts per task
-./loop.mjs --test-cmd "npm test -- billing" # command that must pass (default `npm test --silent`)
-./loop.mjs --context docs/AGENT.md          # project notes for every prompt (default CONTEXT.md, if present)
-./loop.mjs --no-review                      # skip the reviewer
-./loop.mjs --orchestrator                   # a long-lived agent picks tasks + writes briefs (see below)
-./loop.mjs --orchestrator --orch-session orch-20261218T155922   # resume that orchestrator's memory
-./loop.mjs --help                           # all options
+cd ~/personal/pi-loop && npm link     # puts `pi-loop` on your PATH
+# or call it directly: node ~/personal/pi-loop/loop.mjs ...
 ```
 
-Rerunning `./loop.mjs` resumes from the first unchecked task in `TODO.md`.
+## Use it
+
+From your project's folder:
+
+```bash
+# 1. Get a plan, either:
+pi-loop import plans/feature.md      # an existing markdown checklist (spec + "- [ ]" boxes)
+# or:
+pi-loop spec "add CSV export to the reports page"   # pi asks questions, writes .pi-loop/spec.md
+$EDITOR .pi-loop/spec.md                             # your checkpoint: fix what's wrong
+pi-loop plan                                         # spec → tasks
+
+# 2. Build
+pi-loop                              # one task per loop until done; rerun to resume
+pi-loop status                       # checkboxes + last failures
+```
+
+Per-project defaults go in `.pi-loop/config.json`, using the same names as the flags:
+
+```json
+{ "test-cmd": "pnpm gates --base {base}", "orchestrator": true, "model": "deepseek/deepseek-v4.1-flash-1214" }
+```
+
+### Commands
+
+| Command | Does |
+|---|---|
+| `pi-loop` / `pi-loop run` | Build the open tasks. Resumes where it stopped, including the last failure's feedback and the orchestrator's session. |
+| `pi-loop spec "<idea>"` | Interactive pi (read tools + write) asks questions and writes `.pi-loop/spec.md`. `--print`: no questions. It warns if anything outside `.pi-loop/` changed. |
+| `pi-loop plan` | A read-only pi turns the spec into 3–8 tasks. `--replace` starts over; `--append` adds tasks for new parts of the spec. |
+| `pi-loop import FILE` | A markdown checklist becomes the plan, and the file itself is the spec. Inside the repo, its boxes get ticked as tasks pass. Outside the repo, it's copied into `.pi-loop/`. |
+| `pi-loop status` | Show the plan and last failures. |
+| `pi-loop mark ID STATE` | Fix a task: `done`, `open`, `manual`, `code`, `red-ok`, `green`. |
+
+### Run options
+
+```bash
+pi-loop --step                           # pause after each loop: inspect, then Enter
+pi-loop --dry-run                        # print the next prompt, don't call pi
+pi-loop --model sonnet --review-model gpt-5   # coder and reviewer models (any `pi --model` pattern)
+pi-loop --max-iters 3 --max-retries 3    # stop after 3 loops; 3 attempts per task
+pi-loop --test-cmd "npm test -- billing" # command that must pass (default `npm test --silent`)
+pi-loop --test-cmd "pnpm gates --base {base}"   # {base} = commit before the task's first attempt
+pi-loop --context docs/AGENT.md          # project notes for every prompt (default CONTEXT.md, if present)
+pi-loop --no-review                      # skip the reviewer
+pi-loop --orchestrator                   # a long-lived agent picks tasks + writes briefs (see below)
+pi-loop --allow-dirty                    # start with uncommitted changes (they go into the first commit)
+pi-loop --help                           # all options
+```
+
+## The plan
+
+`.pi-loop/plan.json` holds the tasks, and `.pi-loop/plan.md` is a generated checkbox view of it. A task is:
+
+- `status`: `open` or `done`. Only the loop sets `done`, after the tests and the reviewer pass. Workers never tick boxes.
+- `kind`: `code` (default), or `manual`. The loop stops at a manual task and tells you to do it, then run `pi-loop mark ID done`.
+- `tests`: `green` (default), or `red-ok`. A red-ok task writes tests that should fail before the fix, so the test gate is skipped and the worker and reviewer are told why.
+- `checkpoint`: something that must hold after the task. The reviewer checks it too.
+
+When you import a file:
+- Headings become phases.
+- `- [x]` boxes are already done.
+- A `**Checkpoint:**` or `**Done when:**` line attaches to the last task of its phase.
+- A phase that mentions `RED` becomes red-ok.
+- Physical device or stylus checks, "manually test", and "by hand" become manual.
+
+These are guesses from the text, so check the import's summary and fix tasks with `mark`.
 
 ## What one loop does
 
-1. **Pick** — first `- [ ]` task in `TODO.md` (chosen by the script, not the agent).
-2. **Run** — `pi -p --no-session` with `PROMPT.md` + project context + that task (+ why the last attempt failed, on a retry).
-3. **Verify** — the agent checked the box **and** the test command passes.
-4. **Review** — a second pi run with read-only tools (`--tools read,grep,find,ls --no-mcp`) reads the task's whole diff with `REVIEW.md` and answers `VERDICT: APPROVE` or `VERDICT: CHANGES` + issues. Any edits it makes are thrown away.
-5. **Commit** — `loop NN: Tx PASS|FAIL (reason)`. On FAIL the box is unchecked and the next attempt gets the test output or review issues.
-6. **Log** — row in `logs/summary.tsv`.
+1. **Pick**: the first open task, or the orchestrator's choice. The loop stops at a manual task.
+2. **Run**: `pi -p --no-session` with `prompts/worker.md`, the project context, the task, and on a retry why the last attempt failed.
+3. **Verify**: something changed, and the test command passes (skipped for red-ok tasks).
+4. **Review**: a second pi run with read-only tools (`--tools read,grep,find,ls --no-mcp`) reads the task's whole diff with `prompts/reviewer.md`. It answers `VERDICT: APPROVE`, or `VERDICT: CHANGES` plus issues. Any edits it makes are thrown away.
+5. **Commit**: `loop NN: Tx PASS|FAIL (reason)`. On PASS the task is done, and its box in an imported source file is ticked in the same commit. On FAIL the reason is saved for the next attempt, even across restarts.
+6. **Log**: a row in `.pi-loop/summary.tsv`.
 
-Stops when: all tasks done · same task fails `--max-retries` times (last failure printed) · `--max-iters` reached.
+It stops when all tasks are done, at a manual task, when the same task fails `--max-retries` times (the last failure is printed), or when `--max-iters` is reached. It won't start with uncommitted changes outside `.pi-loop/`, except in the plan's source file.
 
 ## Orchestrator mode (`--orchestrator`)
 
-Workers stay fresh, but one orchestrator agent keeps its memory across loops (`pi --session-id`, read-only tools). Before each loop the script sends it a short report of the last loop plus the open tasks; it answers with one line:
+Workers stay fresh, but one orchestrator agent keeps its memory across loops (`pi --session-id`, read-only tools). The session id is saved in `.pi-loop/state.json`, so the next run continues it. Pass `--orch-session ID` to pick a different one. Before each loop the script sends it a short report of the last loop plus the open tasks; it answers with one line:
 
 ```
 DECISION: {"action": "work",  "task": "T2", "brief": "..."}   # run a worker on T2 with this brief
-DECISION: {"action": "split", "task": "T2", "into": ["...", "..."]}   # replace T2 with T2a, T2b, ... in TODO.md
+DECISION: {"action": "split", "task": "T2", "into": ["...", "..."]}   # replace T2 with T2a, T2b, ...
 DECISION: {"action": "stop",  "why": "..."}                    # stop for a human
 ```
 
-The script still decides PASS/FAIL (tests + reviewer), commits, and enforces `--max-iters` (a split counts as one) and `--max-retries`. An unusable answer falls back to the next unchecked task. Instructions live in `ORCHESTRATOR.md`; each call is logged to `logs/<session>-NN.log`.
+The script still decides PASS/FAIL (tests and reviewer), commits, and enforces `--max-iters` (a split counts as one) and `--max-retries`. An unusable answer falls back to the next open task. Split parts tick the original box once all of them are done.
 
 ### Keeping the orchestrator's context small
 
@@ -61,54 +116,52 @@ Pi compacts on its own only near a full window (`window - 16384`), so a 1M-windo
 Overrides and backstop:
 
 ```bash
-./loop.mjs --orchestrator --orch-compact-pct 30   # this run: orchestrator compacts above 30%
-./loop.mjs --orchestrator --compact-ext ../pi-extensions/extensions/pi-compact-pct/index.ts   # package not installed
-./loop.mjs --orchestrator --orch-max-calls 20     # fresh session (<id>-r2, -r3, …) every 20 calls
+pi-loop --orchestrator --orch-compact-pct 30   # this run: orchestrator compacts above 30%
+pi-loop --orchestrator --compact-ext ../pi-extensions/extensions/pi-compact-pct/index.ts   # package not installed
+pi-loop --orchestrator --orch-max-calls 20     # fresh session (<id>-r2, -r3, …) every 20 calls
 ```
 
 - `--orch-compact-pct` needs the extension loaded (installed package, or `--compact-ext`); otherwise pi fails with `Unknown option: --compact-pct`. Don't use `--compact-ext` when the package is installed.
 - It compacts when each call starts. Below pi's `keepRecentTokens` (20K) there is nothing to compact.
-- `--orch-max-calls` starts over and sends `ORCHESTRATOR.md` again. Nothing important is lost, because TODO.md and git hold the state.
+- `--orch-max-calls` starts over and sends the instructions again. Nothing important is lost, because the plan and git hold the state.
 
 ## Inspect loops
 
 ```bash
-git log --oneline              # one commit per loop
-git show <hash>                # full diff of one loop
-cat logs/iter-03.log           # agent output for loop 03
-cat logs/iter-03.test.log      # test output for loop 03
-cat logs/iter-03.review.log    # reviewer verdict for loop 03
-cat logs/iter-03.diff          # diff the reviewer saw
-column -t logs/summary.tsv     # iter / task / status / secs / files
-cat PROGRESS.md                # notes agents left for each other
+git log --oneline                       # one commit per loop
+git show <hash>                         # full diff of one loop
+cat .pi-loop/logs/iter-03.log           # agent output for loop 03
+cat .pi-loop/logs/iter-03.test.log      # test output
+cat .pi-loop/logs/iter-03.review.log    # reviewer verdict
+cat .pi-loop/logs/iter-03.diff          # diff the reviewer saw
+column -t .pi-loop/summary.tsv          # iter / task / status / secs / files
+cat .pi-loop/progress.md                # notes agents left for each other
 ```
 
 ## Files
 
+In this repo:
+
 | File | Role |
 |---|---|
-| `loop.mjs` | Controller entry: setup + main loop (Node, no dependencies) |
-| `controller/` | Controller helpers: options, prompts, TODO.md, git/pi/tests, review, summary, one iteration |
-| `PROMPT.md` | Coder instructions sent every loop |
-| `REVIEW.md` | Reviewer instructions and verdict format |
-| `ORCHESTRATOR.md` | Orchestrator instructions and decision format (`--orchestrator`) |
-| `plan/` | Plans for changes to the loop itself, one file each |
-| `CONTEXT.md` | Optional: project notes (architecture, conventions) added to every prompt |
-| `SPEC.md` | What is being built |
-| `TODO.md` | Task list, one per loop |
-| `PROGRESS.md` | Append-only notes written by each loop |
-| `logs/` | Per-loop agent + test logs, `summary.tsv` |
+| `loop.mjs` | Entry point: picks the command (Node, no dependencies) |
+| `controller/` | `run` loop, the other commands, plan (+ tests), config, git/pi/tests, review, orchestrator |
+| `prompts/` | Worker, reviewer, orchestrator, spec-writer and planner instructions. A project can override one in `.pi-loop/prompts/<name>` |
+| `examples/todo-api/plan.md` | Example spec + checklist (see below) |
+| `plan/` | Plans for changes to pi-loop itself, one file each |
 
-## Start over
+In your project's `.pi-loop/` (git-ignored by its own `.gitignore`): `plan.json`, `plan.md`, `spec.md`, `progress.md`, `config.json`, `state.json`, `summary.tsv`, `logs/`.
+
+## Try the example
 
 ```bash
-git reset --hard $(git rev-list --max-parents=0 HEAD) && git clean -fd
+mkdir /tmp/todo-api && cd /tmp/todo-api && git init
+pi-loop import ~/personal/pi-loop/examples/todo-api/plan.md
+pi-loop --model deepseek/deepseek-v4.1-flash-1214
 ```
-Resets to the `loop 00` scaffold commit and deletes everything the loops created. **Destructive** — loop commits are lost.
 
-## Run the app (after the loop finishes)
+## Tests
 
 ```bash
-npm test
-npm start                 # API on http://localhost:3000/api/todos
+npm test      # plan import / render / tick / split
 ```

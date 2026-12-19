@@ -1,24 +1,23 @@
 // Independent review: a second pi run, read-only tools only, judges the task's diff.
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { LOG_DIR, READ_ONLY_PI_ARGS, REVIEW_MODEL, REVIEW_PROMPT } from './config.mjs';
+import { LOG_DIR, READ_ONLY_PI_ARGS, REVIEW_MODEL } from './config.mjs';
 import { git, runPi } from './shell.mjs';
-import { contextSection } from './prompt.mjs';
+import { contextSection, fillPrompt, taskSection } from './prompt.mjs';
 import { say } from './say.mjs';
 
 // Returns { approve: true } or { approve: false, issues: '...' }.
-//   baseRef: commit before this task's FIRST attempt, so the reviewer sees
-//            the whole task's change, not just the latest retry.
-export async function review({ n, task, baseRef }) {
-  // Stage everything so the diff includes new files. Skip logs/ (loop output, not code).
-  git('add', '-A');
+// The diff is from task.base (commit before the FIRST attempt), so the reviewer
+// sees the whole task's change, not just the latest retry.
+export async function review({ n, plan, task }) {
+  git('add', '-A');   // stage everything so the diff includes new files (.pi-loop/ is ignored)
   const diffFile = `${LOG_DIR}/iter-${n}.diff`;
-  writeFileSync(diffFile, git('--no-pager', 'diff', '--cached', baseRef, '--', '.', `:!${LOG_DIR}`) + '\n');
+  writeFileSync(diffFile, git('--no-pager', 'diff', '--cached', task.base) + '\n');
 
   const prompt = [
-    readFileSync(REVIEW_PROMPT, 'utf8').trimEnd(),
+    fillPrompt('reviewer.md', plan),
     contextSection(),
-    `## Task under review\n${task.id}: ${task.desc}`,
+    `## Task under review\n${taskSection(task)}`,
     `## The change\nThe attached file ${diffFile} is the full diff for this task.`,
   ].filter(Boolean).join('\n\n');
 
@@ -33,17 +32,15 @@ export async function review({ n, task, baseRef }) {
 }
 
 // Reviewer has no write tools, but as a backstop (e.g. an extension adds one),
-// throw away anything it changed:
-// the coder's work is staged, so restoring the working tree from the index
-// and removing untracked files only removes the reviewer's edits.
-// logs/ is skipped: the review log itself is written there.
+// throw away anything it changed: the coder's work is staged, so restoring the
+// working tree from the index and removing untracked files only removes the
+// reviewer's edits. .pi-loop/ is ignored by git, so its logs are safe.
 function undoReviewerEdits() {
-  const notLogs = ['--', '.', `:!${LOG_DIR}`];
-  const dirty = git('status', '--porcelain', ...notLogs).split('\n').some((l) => l && l[1] !== ' ');
+  const dirty = git('status', '--porcelain').split('\n').some((l) => l && l[1] !== ' ');
   if (!dirty) return;
   say.fail('reviewer changed files — discarding its edits');
-  git('restore', '--worktree', ...notLogs);
-  git('clean', '-fdq', ...notLogs);
+  git('restore', '--worktree', '.');
+  git('clean', '-fdq');
 }
 
 // Expect a last line "VERDICT: APPROVE" or "VERDICT: CHANGES".

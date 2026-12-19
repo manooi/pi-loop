@@ -1,4 +1,4 @@
-// logs/summary.tsv: one tab-separated row per loop.
+// .pi-loop/summary.tsv: one tab-separated row per loop.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { LOG_DIR, SUMMARY } from './config.mjs';
@@ -6,7 +6,7 @@ import { say } from './say.mjs';
 
 const rows = () => readFileSync(SUMMARY, 'utf8').trim().split('\n').map((line) => line.split('\t'));
 
-// Create logs/ and the summary file (with header) if missing.
+// Create the log folder and the summary file (with header) if missing.
 export function initSummary() {
   mkdirSync(LOG_DIR, { recursive: true });
   if (!existsSync(SUMMARY)) writeFileSync(SUMMARY, 'iter\ttask\tstatus\tsecs\tfiles\n');

@@ -2,24 +2,29 @@
 // the next task and writes the worker's brief. Read-only tools only.
 // The script still owns checks, commits and limits — this only advises.
 
-import { readFileSync } from 'node:fs';
-import { LOG_DIR, ORCH_COMPACT_ARGS, ORCH_MAX_CALLS, ORCH_MODEL, ORCH_PROMPT, ORCH_SESSION, READ_ONLY_PI_ARGS } from './config.mjs';
-import { findOpenTask, nextTask, openTasks, splitTask } from './todo.mjs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { LOG_DIR, ORCH_COMPACT_ARGS, ORCH_MAX_CALLS, ORCH_MODEL, ORCH_SESSION, READ_ONLY_PI_ARGS, saveOrchSession } from './config.mjs';
+import { splitTask, workableTasks } from './plan.mjs';
+import { writePlan } from './store.mjs';
+import { fillPrompt } from './prompt.mjs';
 import { git, runPi } from './shell.mjs';
 import { say } from './say.mjs';
 
 let calls = 0;      // calls to the current session (first one includes the instructions)
 let generation = 1; // bumps when --orch-max-calls starts a fresh session
 let session = ORCH_SESSION;
-let totalCalls = 0;
+// Log numbering continues across runs of the same session (no overwrites).
+let totalCalls = existsSync(LOG_DIR) ? readdirSync(LOG_DIR).filter((f) => f.startsWith(`${ORCH_SESSION}-`)).length : 0;
 
 const MAX_FEEDBACK = 2000;   // chars of failure detail per report — keeps the session small
 
-// The message sent this call: instructions (first call only) + report + open tasks.
-export function orchestratorMessage(report) {
-  const open = openTasks().map((t) => `- ${t.id}: ${t.desc}`).join('\n');
+// The message sent this call: instructions (first call of this run) + report + open tasks.
+// Only tasks before the next manual one are offered: the loop stops at manual tasks.
+export function orchestratorMessage(plan, report) {
+  const tag = (t) => (t.tests === 'red-ok' ? ' (red-ok: tests expected to fail)' : '');
+  const open = workableTasks(plan).map((t) => `- ${t.id}: ${t.desc}${tag(t)}`).join('\n');
   return [
-    calls === 0 && readFileSync(ORCH_PROMPT, 'utf8').trimEnd(),
+    calls === 0 && fillPrompt('orchestrator.md', plan),
     `## Report\n${report}`,
     `## Open tasks\n${open}`,
     'Answer now. Last line: DECISION: {json}',
@@ -28,8 +33,7 @@ export function orchestratorMessage(report) {
 
 // Short summary of a finished loop, sent to the orchestrator next call.
 export function loopReport(n, task, result) {
-  const files = git('show', '--name-only', '--format=', 'HEAD').split('\n')
-    .filter((f) => f && !f.startsWith(`${LOG_DIR}/`));   // code files only, not loop logs
+  const files = git('show', '--name-only', '--format=', 'HEAD').split('\n').filter(Boolean);
   const lines = [
     `Loop ${n}: ${task.id} ${result.status}${result.reason ? ` (${result.reason})` : ''}.`,
     `Commit ${git('rev-parse', '--short', 'HEAD')}. Files: ${files.join(', ') || 'none'}.`,
@@ -47,19 +51,20 @@ function parseDecision(output) {
 
 // Ask the orchestrator what to do. Always returns one of:
 //   { action: 'work', task, brief }
-//   { action: 'split', report }      (TODO.md already changed; ask again)
+//   { action: 'split', report }      (plan already changed; ask again)
 //   { action: 'stop', why }
-// Anything unusable falls back to the next unchecked task.
-export async function decide(report) {
+// Anything unusable falls back to the next open task.
+export async function decide(plan, report) {
   // Backstop for context size: start over in a fresh session. State lives on disk.
   if (ORCH_MAX_CALLS && calls >= ORCH_MAX_CALLS) {
     generation++;
     session = `${ORCH_SESSION}-r${generation}`;
     calls = 0;
     say.dim(`orchestrator: ${ORCH_MAX_CALLS} calls reached, fresh session ${session}`);
-    report = `Fresh session (the previous one reached its call limit). TODO.md and git hold the history.\n${report}`;
+    report = `Fresh session (the previous one reached its call limit). The plan and git hold the history.\n${report}`;
   }
-  const message = orchestratorMessage(report);
+  const message = orchestratorMessage(plan, report);
+  saveOrchSession(session);   // next run resumes this session
   calls++;
   totalCalls++;
   const logFile = `${LOG_DIR}/${ORCH_SESSION}-${String(totalCalls).padStart(2, '0')}.log`;
@@ -74,8 +79,8 @@ export async function decide(report) {
   const d = code === 0 ? parseDecision(readFileSync(logFile, 'utf8')) : null;
 
   const fallback = (why) => {
-    say.fail(`orchestrator: ${why} — using next unchecked task`);
-    return { action: 'work', task: nextTask(), brief: '' };
+    say.fail(`orchestrator: ${why} — using next open task`);
+    return { action: 'work', task: workableTasks(plan)[0], brief: '' };
   };
 
   if (code !== 0) return fallback(`pi exit ${code}`);
@@ -83,15 +88,16 @@ export async function decide(report) {
 
   if (d.action === 'stop') return { action: 'stop', why: String(d.why ?? 'no reason given') };
 
-  const task = findOpenTask(d.task);
+  const task = workableTasks(plan).find((t) => t.id === d.task);
   if (!task) return fallback(`"${d.task}" is not an open task`);
 
   if (d.action === 'split') {
     const parts = Array.isArray(d.into) ? d.into.map(String).filter((p) => p.trim()) : [];
     if (parts.length < 2) return fallback('split needs at least 2 parts');
-    const ids = splitTask(task.id, parts);
+    const ids = splitTask(plan, task.id, parts);
+    writePlan(plan);
     say.dim(`orchestrator split ${task.id} → ${ids.join(', ')}`);
-    return { action: 'split', report: `Split ${task.id} into ${ids.join(', ')} in TODO.md.` };
+    return { action: 'split', report: `Split ${task.id} into ${ids.join(', ')} in the plan.` };
   }
 
   if (d.action === 'work') return { action: 'work', task, brief: String(d.brief ?? '') };
