@@ -14,7 +14,7 @@ export function fillPrompt(name, plan, extra = {}) {
 // {testCmd} in prompts.
 function testCmdText() {
   if (TEST_CMD === 'none') return 'none (this project has no test gate; the reviewer checks your work)';
-  if (!TEST_CMD) return 'not known yet. Afterwards the loop works it out from the project (CI config, Makefile, package.json scripts, AGENTS.md, ...), so make sure the project has a standard way to run its tests';
+  if (!TEST_CMD) return 'none set (the reviewer checks your work)';
   return `\`${TEST_CMD}\``;
 }
 

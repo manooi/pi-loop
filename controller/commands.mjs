@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import {
-  APPEND, ARGS, CALLER_CWD, CONFIG_FILE, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
+  APPEND, ARGS, CALLER_CWD, CONFIG_FILE, TEST_CMD, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
   die, configText, listWorks, newWork, requireWork, setWork, slugify,
 } from './config.mjs';
 import { KINDS, TESTS, findTask, importMarkdown, loadPlan, openTasks, renderPlan, tasksFromPlanner } from './plan.mjs';
@@ -12,7 +12,6 @@ import { markDone, readPlan, specPath, writePlan } from './store.mjs';
 import { fillPrompt } from './prompt.mjs';
 import { dirtyFiles, git, runPi, statusPath } from './shell.mjs';
 import { say } from './say.mjs';
-import { findTestCmd } from './gate.mjs';
 
 // ── spec ────────────────────────────────────────────────────────────
 // pi writes pil/NNN-<idea>/spec.md. Interactive by default, so it can ask questions.
@@ -72,25 +71,39 @@ export async function plan() {
   const code = await runPi(prompt, logFile, { model: MODEL, extra: [...READ_ONLY_PI_ARGS, `@${specFile}`] });
   if (code !== 0) die(`planner: pi exit ${code}`);
 
-  const items = parsePlannerJson(readFileSync(logFile, 'utf8'));
-  if (!items) die(`planner gave no JSON task list (see ${logFile})`);
+  const answer = parsePlannerJson(readFileSync(logFile, 'utf8'));
+  if (!answer) die(`planner gave no JSON task list (see ${logFile})`);
+  const { tasks: items, gate } = answer;
   const keep = APPEND && existing ? existing.tasks : [];
   const tasks = tasksFromPlanner(items, keep);
   if (!tasks.length && !keep.length) die(`planner returned no tasks (see ${logFile})`);
 
-  const next = { source: specFile, tasks: [...keep, ...tasks] };
+  const next = { source: specFile, gate: gate || existing?.gate || null, tasks: [...keep, ...tasks] };
   writePlan(next);
   console.log(renderPlan(next));
   say.ok(`${tasks.length} task(s) ${APPEND ? 'added' : 'planned'}. Edit with \`pil mark\`, then run: pil`);
+  gateNote(next);
 }
 
-// Last ```json block holding an array.
+// Last ```json block holding {"gate": "...", "tasks": [...]} (or just the array,
+// from an older prompt override). → { tasks, gate } or null.
 function parsePlannerJson(output) {
   const blocks = [...output.matchAll(/```json\s*\n([\s\S]*?)\n\s*```/g)];
   for (const b of blocks.reverse()) {
-    try { const v = JSON.parse(b[1]); if (Array.isArray(v)) return v; } catch { /* try the previous one */ }
+    try {
+      const v = JSON.parse(b[1]);
+      if (Array.isArray(v)) return { tasks: v, gate: null };
+      if (v && Array.isArray(v.tasks)) return { tasks: v.tasks, gate: typeof v.gate === 'string' ? v.gate.trim() || null : null };
+    } catch { /* try the previous one */ }
   }
   return null;
+}
+
+// Which command will gate the tasks, and how to change it.
+function gateNote(plan) {
+  if (TEST_CMD) return say.dim(`test gate: ${TEST_CMD} (from --test-cmd / ${CONFIG_FILE}; it overrides the plan's${plan.gate ? ` "${plan.gate}"` : ''})`);
+  if (plan.gate) return say.dim(`test gate: ${plan.gate} (planner's pick, in ${PLAN_FILE}: "gate"). Wrong? Edit it there, or set --test-cmd / "test-cmd" in ${CONFIG_FILE}.`);
+  say.fail(`No test gate: tasks pass on the reviewer alone. Set "gate" in ${PLAN_FILE}, or --test-cmd / "test-cmd" in ${CONFIG_FILE}.`);
 }
 
 // ── plan FILE ───────────────────────────────────────────────────────
@@ -123,12 +136,13 @@ function planFromFile() {
     say.dim(`${file} ${inRepo ? 'moved' : 'copied'} to ${SPEC_FILE}`);
   }
 
-  const plan = { source: SPEC_FILE, tasks };
+  const plan = { source: SPEC_FILE, gate: loadPlan(PLAN_FILE)?.gate ?? null, tasks };
   writePlan(plan);
   console.log(renderPlan(plan));
   const n = (f) => tasks.filter(f).length;
   say.ok(`${WORK}: ${tasks.length} tasks (${n((t) => t.status === 'done')} already done, ${n((t) => t.tests === 'red-ok')} red-ok, ${n((t) => t.kind === 'manual')} manual).`);
   say.dim('red-ok/manual are guesses from the text — fix any with `pil mark ID STATE`.');
+  gateNote(plan);
 }
 
 // ── list ────────────────────────────────────────────────────────────
@@ -181,10 +195,8 @@ export function mark() {
 
 // ── init-config ─────────────────────────────────────────────────────
 // Write every run option to config.json: flags given now, else what's there, else defaults.
-// No test-cmd yet: pi finds one first, so the file shows it.
-export async function initConfig() {
+export function initConfig() {
   const had = existsSync(CONFIG_FILE);
-  await findTestCmd();
   writeFileSync(CONFIG_FILE, configText());
   console.log(readFileSync(CONFIG_FILE, 'utf8').trimEnd());
   say.ok(`${had ? 'Updated' : 'Wrote'} ${CONFIG_FILE}. Each option has a comment; flags still override it.`);

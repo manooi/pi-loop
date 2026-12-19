@@ -86,7 +86,7 @@ pil --step                               # pause after each loop: inspect, then 
 pil --dry-run                            # print the next prompt, don't call pi
 pil --model sonnet --review-model gpt-5       # coder and reviewer models (any `pi --model` pattern)
 pil --max-iters 3 --max-retries 3        # stop after 3 loops; 3 attempts per task
-pil --test-cmd "npm test -- billing" # command that must pass (default: pi finds it, see below)
+pil --test-cmd "npm test -- billing" # command that must pass (default: the plan's gate, see below)
 pil --test-cmd "pnpm gates --base {base}"       # {base} = commit before the task's first attempt
 pil --test-cmd none                      # no test gate (the reviewer still checks each task)
 pil --no-review                          # skip the reviewer
@@ -97,9 +97,9 @@ pil --help                               # all options
 
 ### The test command
 
-pil doesn't assume a stack. With no `--test-cmd` and no `"test-cmd"` in `pil/config.json`, a read-only pi run (`prompts/gate-finder.md`) reads the repo — CI config, `Makefile`, `package.json` scripts, `pyproject.toml`, `Cargo.toml`, `AGENTS.md`, lockfiles — and answers with one command (`make check`, `pnpm test`, `cargo test`, `uv run pytest`, ...). pil prints it with the reason, saves it to `pil/config.json` (it goes into the next loop's commit), and uses it from then on. Edit it there if the guess is wrong.
+pil doesn't assume a stack. `pil plan` (no FILE) has the planner, which reads the repo anyway, also pick the gate: the one command that must pass after every task. It looks at what CI runs, `AGENTS.md` / `README.md`, task runners (`Makefile`, `package.json` scripts, `pyproject.toml`, `Cargo.toml`, ...) and the lockfile, and answers e.g. `make check` or `pnpm test`. For a new project it picks the command its first task sets up. The gate goes in the work folder's `plan.json` (`"gate"`) and shows at the top of `plan.md`. `pil plan` prints it; edit `plan.json` if it's wrong.
 
-pil still runs the command itself after each task: the agent that wrote the code never decides whether it passed. In a repo with no tests yet, the finder says so, the loop skips the test gate, and it asks again after each task until the project has one. `pil init-config` runs the finder too, so the file it writes shows the command.
+Order: `--test-cmd`, then `"test-cmd"` in `pil/config.json` (both override every folder's gate), then the folder's `"gate"`. `"none"` turns the test gate off. With none of them set (e.g. after `pil plan FILE`), the test gate is skipped with a warning and only the reviewer checks tasks. pil runs the command itself: the agent that wrote the code never decides whether it passed.
 
 Project notes (stack, commands, layout) belong in the repo's `AGENTS.md` / `CLAUDE.md`: pi loads them for every agent the loop starts. What agents learn while building goes in the work folder's `progress.md`, which every prompt includes.
 
@@ -125,7 +125,7 @@ These are guesses from the text, so check the summary `plan FILE` prints and fix
 
 1. **Pick**: the first open task, or the orchestrator's choice. The loop stops at a manual task.
 2. **Run**: `pi -p --no-session` with `prompts/worker.md`, the task, and on a retry why the last attempt failed.
-3. **Verify**: something outside `pil/` changed, and the test command passes (skipped for red-ok tasks, `--test-cmd none`, and while the project has no tests yet).
+3. **Verify**: something outside `pil/` changed, and the test command passes (skipped for red-ok tasks, `--test-cmd none`, and when no gate is set).
 4. **Review**: a second pi run with read-only tools (`--tools read,grep,find,ls --no-mcp`) reads the task's whole diff with `prompts/reviewer.md`. It answers `VERDICT: APPROVE`, or `VERDICT: CHANGES` plus issues. Any edits it makes are thrown away.
 5. **Commit**: `NNN loop NN: Tx PASS|FAIL (reason)` (work folder number, then the loop number within it). The commit includes the folder's updated plan and notes. On PASS the task is done, and its box in `spec.md` (from `plan FILE`) is ticked in the same commit. On FAIL the reason is saved for the next attempt, even across restarts.
 6. **Log**: a row in the folder's `summary.tsv`.
@@ -186,7 +186,7 @@ In this repo:
 |---|---|
 | `loop.mjs` | Entry point: picks the command (Node, no dependencies) |
 | `controller/` | `run` loop, the other commands, plan (+ tests), config, git/pi/tests, review, orchestrator |
-| `prompts/` | Worker, reviewer, orchestrator, spec-writer, planner and gate-finder instructions. A project can override one in `pil/prompts/<name>` |
+| `prompts/` | Worker, reviewer, orchestrator, spec-writer and planner instructions. A project can override one in `pil/prompts/<name>` |
 | `examples/todo-api/plan.md` | Example spec + checklist (see below) |
 | `plan/` | Plans for changes to pi-loop itself, one file each |
 

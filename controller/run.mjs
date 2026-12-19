@@ -3,7 +3,7 @@
 // with the reason fed back; after --max-retries failures, stop for a human.
 // With --orchestrator, a long-lived agent picks each task and writes the brief.
 
-import { ALLOW_DIRTY, DRY_RUN, LOG_DIR, MAX_ITERS, MAX_RETRIES, ORCHESTRATOR, STATE, STEP, WORK_DIR, gitignoreChangeIsOurs } from './config.mjs';
+import { ALLOW_DIRTY, DRY_RUN, LOG_DIR, PLAN_FILE, TEST_CMD, setTestCmd, MAX_ITERS, MAX_RETRIES, ORCHESTRATOR, STATE, STEP, WORK_DIR, gitignoreChangeIsOurs } from './config.mjs';
 import { say, waitForEnter } from './say.mjs';
 import { workableTasks, openTasks } from './plan.mjs';
 import { readPlan, writePlan } from './store.mjs';
@@ -12,7 +12,6 @@ import { initSummary, pastLoopCount, printSummary } from './summary.mjs';
 import { buildPrompt } from './prompt.mjs';
 import { printBanner, runIteration } from './iteration.mjs';
 import { decide, loopReport, orchestratorMessage } from './orchestrator.mjs';
-import { findTestCmd } from './gate.mjs';
 
 // Why the loop can't go on, or null.
 function stopReason(plan) {
@@ -44,7 +43,9 @@ export async function run() {
   if (!hasCommits()) git('commit', '-q', '--allow-empty', '-m', 'loop 00: start');   // something to diff against
 
   say.dim(`work: ${WORK_DIR}/`);
-  if (!DRY_RUN && workableTasks(plan).length) await findTestCmd();   // no --test-cmd: pi finds one (null = ask again after the next task)
+  if (!TEST_CMD && plan.gate) setTestCmd(plan.gate);   // flag / config.json override the plan's gate
+  if (!TEST_CMD) say.fail(`No test gate: tasks pass on the reviewer alone. Set "gate" in ${PLAN_FILE}, or --test-cmd.`);
+  else say.dim(`test gate: ${TEST_CMD}`);
   let iter = pastLoopCount();   // continue numbering from earlier runs (of this work folder)
   let lastId = null;            // task worked on in the previous loop
   let retries = 0;              // consecutive attempts at that same task (this run)
