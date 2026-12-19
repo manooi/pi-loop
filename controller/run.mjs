@@ -3,13 +3,13 @@
 // with the reason fed back; after --max-retries failures, stop for a human.
 // With --orchestrator, a long-lived agent picks each task and writes the brief.
 
-import { ALLOW_DIRTY, DRY_RUN, LOG_DIR, MAX_ITERS, MAX_RETRIES, ORCHESTRATOR, STATE, STEP, WORK_DIR, gitignoreChangeIsOurs } from './config.mjs';
+import { ALLOW_DIRTY, DRY_RUN, LOG_DIR, MAX_ITERS, MAX_RETRIES, ORCHESTRATOR, RESUME_RETRIES, STATE, STEP, WORK, WORK_DIR, gitignoreChangeIsOurs } from './config.mjs';
 import { say, waitForEnter } from './say.mjs';
 import { workableTasks, openTasks } from './plan.mjs';
 import { readPlan, writePlan } from './store.mjs';
 import { dirtyFiles, git, hasCommits, statusPath } from './shell.mjs';
 import { initSummary, pastLoopCount, printSummary } from './summary.mjs';
-import { buildPrompt } from './prompt.mjs';
+import { buildPrompt, retryPrompt } from './prompt.mjs';
 import { printBanner, runIteration } from './iteration.mjs';
 import { decide, loopReport, orchestratorMessage } from './orchestrator.mjs';
 
@@ -23,6 +23,10 @@ function stopReason(plan) {
   }
   return null;
 }
+
+// Worker session id, e.g. w001-l07-20261219T101500: pi keeps it (the user pil runs
+// as, under ~/.pi/agent/sessions/), so you can open it to see what the worker did.
+const workerSession = (n) => `w${WORK.slice(0, WORK.indexOf('-'))}-l${n}-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}`;
 
 export async function run() {
   const plan = readPlan();
@@ -49,6 +53,7 @@ export async function run() {
   let retries = 0;              // consecutive attempts at that same task (this run)
   let runs = 0;                 // loops done in THIS run
   let feedback = '';            // why the last attempt failed → told to the next attempt
+  let last = null;              // the last attempt's { session, kind }, to maybe continue it
   let report = 'Start of run. No loops yet in this run.';   // what the orchestrator hears next
 
   while (true) {
@@ -77,6 +82,7 @@ export async function run() {
       retries = 0;                     // new task (or a restart) → fresh count
       lastId = task.id;
       feedback = task.lastFailure ?? '';   // a restart still gets the last failure
+      last = null;
       if (!task.base && !DRY_RUN) { task.base = git('rev-parse', 'HEAD'); writePlan(plan); }
     }
 
@@ -91,15 +97,20 @@ export async function run() {
     runs++;
     const n = String(iter).padStart(2, '0');   // 1 → "01"
     const agentLog = `${LOG_DIR}/iter-${n}.log`;
-    const prompt = buildPrompt(plan, task, feedback, brief);
+    // First retry after failed tests: continue that worker's session (it knows what it
+    // read and tried). Review rejections and later retries get a fresh worker.
+    const resumed = Boolean(RESUME_RETRIES && retries === 1 && last?.kind === 'tests');
+    const session = resumed ? last.session : workerSession(n);
+    const prompt = resumed ? retryPrompt(plan, task, feedback, brief) : buildPrompt(plan, task, feedback, brief);
 
-    printBanner({ n, task, attempt: retries + 1, maxAttempts: MAX_RETRIES, agentLog });
+    printBanner({ n, task, attempt: retries + 1, maxAttempts: MAX_RETRIES, agentLog, session, resumed });
 
     if (DRY_RUN) { console.log(`----- prompt -----\n${prompt}\n------------------`); break; }
 
-    const result = await runIteration({ n, plan, task, prompt, agentLog });
+    const result = await runIteration({ n, plan, task, prompt, agentLog, session });
     if (result.status === 'ERROR') { process.exitCode = 1; break; }   // pil's own failure: it printed what to do
     feedback = result.feedback;
+    last = { session, kind: result.kind };
     if (ORCHESTRATOR) report = loopReport(n, task, result);
 
     if (STEP) await waitForEnter();

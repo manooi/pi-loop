@@ -34,6 +34,16 @@ export function taskSection(task) {
   return lines.join('\n');
 }
 
+// Continuing the last attempt's session after its tests failed: it has the task and
+// the instructions already, so just the failure (and the brief, if any).
+export function retryPrompt(plan, task, feedback, brief = '') {
+  return [
+    `## Your change failed the test gate — fix it\nSame task (${task.id}); your code is still on disk. Fix what fails, run the gate yourself, and finish as before${plan.gate ? '' : ' (end with the GATE: line again)'}.`,
+    brief && `## Orchestrator brief\n${brief}`,
+    feedback,
+  ].filter(Boolean).join('\n\n');
+}
+
 //   feedback: why the previous attempt at this task failed ('' on first attempt)
 //   brief:    extra instructions from the orchestrator ('' without --orchestrator)
 export function buildPrompt(plan, task, feedback = '', brief = '') {

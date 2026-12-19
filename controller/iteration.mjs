@@ -8,15 +8,17 @@ import { review } from './review.mjs';
 import { markDone, writePlan } from './store.mjs';
 import { appendSummary } from './summary.mjs';
 
-export function printBanner({ n, task, attempt, maxAttempts, agentLog }) {
+export function printBanner({ n, task, attempt, maxAttempts, agentLog, session, resumed }) {
   console.log();
   say.banner(`━━━━━━━━━━ LOOP ${n} ━━ ${task.id} ━━ attempt ${attempt}/${maxAttempts} ━━━━━━━━━━`);
   say.dim(task.desc);
   say.dim(`log: ${agentLog}`);
+  say.dim(`session: ${session}${resumed ? ' (continues the last attempt)' : ''}`);
 }
 
 const pass = { status: 'PASS', reason: '', feedback: '' };
-const fail = (reason, feedback = reason) => ({ status: 'FAIL', reason, feedback });
+// kind 'tests': the gate failed. A retry may continue the worker's session (run.mjs).
+const fail = (reason, feedback = reason, kind = 'other') => ({ status: 'FAIL', reason, feedback, kind });
 
 // Last lines of a log file, for retry feedback.
 const tail = (file, lines = 60) => readFileSync(file, 'utf8').trimEnd().split('\n').slice(-lines).join('\n');
@@ -46,7 +48,7 @@ async function verify({ n, plan, task, piCode, gate, newGate }) {
   } else {
     const testLog = `${LOG_DIR}/iter-${n}.test.log`;
     if (!runTests(gate, testLog, task.base)) {
-      return fail('tests failed', `\`${gateCommand(gate, task.base)}\` failed. Last lines of output:\n\`\`\`\n${tail(testLog)}\n\`\`\``);
+      return fail('tests failed', `\`${gateCommand(gate, task.base)}\` failed. Last lines of output:\n\`\`\`\n${tail(testLog)}\n\`\`\``, 'tests');
     }
   }
 
@@ -76,9 +78,10 @@ function report(n, task, { status, reason }, secs, files) {
 // Returns the verify result, so the main loop can pass `feedback` to a retry.
 // PASS → task done (and its box ticked in the source file, in the same commit).
 // FAIL → lastFailure saved, so even a restarted run retries with the reason.
-export async function runIteration({ n, plan, task, prompt, agentLog }) {
+//   session: the worker's pi session id (new, or the last attempt's to continue it)
+export async function runIteration({ n, plan, task, prompt, agentLog, session }) {
   const start = Date.now();
-  const piCode = await runPi(prompt, agentLog, { model: MODEL });
+  const piCode = await runPi(prompt, agentLog, { model: MODEL, session });
   try {
     return await afterWorker({ n, plan, task, agentLog, piCode, start });
   } catch (err) {

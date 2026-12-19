@@ -90,6 +90,7 @@ pil --dry-run                            # print the next prompt, don't call pi
 pil --model sonnet --review-model gpt-5       # coder and reviewer models (any `pi --model` pattern)
 pil --max-iters 3 --max-retries 3        # stop after 3 loops; 3 attempts per task
 pil --no-review                          # skip the reviewer
+pil --no-resume-retries                  # every retry in a fresh worker
 pil --orchestrator                       # a long-lived agent picks tasks + writes briefs (see below)
 pil --allow-dirty                        # start with uncommitted changes (they go into the first commit)
 pil --help                               # all options
@@ -127,7 +128,7 @@ These are guesses from the text, so check the summary `plan FILE` prints and fix
 ## What one loop does
 
 1. **Pick**: the first open task, or the orchestrator's choice. The loop stops at a manual task.
-2. **Run**: `pi -p --no-session` with `prompts/worker.md`, the task, and on a retry why the last attempt failed.
+2. **Run**: `pi -p --session-id w001-l07-<time>` with `prompts/worker.md`, the task, and on a retry why the last attempt failed. Each worker gets its own pi session, so you can open it afterwards (the id is printed under the loop's banner). The first retry after **failed tests** continues that session instead, with only the test output: the worker remembers what it read and tried, which suits small fixes. A reviewer rejection, any later retry, and a restarted run get a fresh worker (a fresh look beats patching a wrong approach). `--no-resume-retries` always starts fresh.
 3. **Verify**: something outside `pil/` changed, and the test command passes (skipped for red-ok tasks and `"gate": "none"`). With no gate yet, the worker's `GATE:` line is the command; no line â†’ FAIL.
 4. **Review**: a second pi run with read-only tools (`--tools read,grep,find,ls --no-mcp`) reads the task's whole diff with `prompts/reviewer.md`. It answers `VERDICT: APPROVE`, or `VERDICT: CHANGES` plus issues. Any edits it makes are thrown away.
 5. **Commit**: `NNN loop NN: Tx PASS|FAIL (reason)` (work folder number, then the loop number within it). The commit includes the folder's updated plan and notes. On PASS the task is done, and its box in `spec.md` (from `plan FILE`) is ticked in the same commit. On FAIL the reason is saved for the next attempt, even across restarts.
@@ -137,7 +138,7 @@ It stops when all tasks are done, at a manual task, when the same task fails `--
 
 ## Orchestrator mode (`--orchestrator`)
 
-Workers stay fresh, but one orchestrator agent keeps its memory across loops (`pi --session-id`, read-only tools). The session id is saved in the work folder's `state.json`, so the next run continues it. Each folder has its own orchestrator session. Pass `--orch-session ID` to pick a different one. Before each loop the script sends it a short report of the last loop plus the open tasks; it answers with one line:
+Workers start fresh (apart from the retry above), but one orchestrator agent keeps its memory across loops (`pi --session-id`, read-only tools). The session id is saved in the work folder's `state.json`, so the next run continues it. Each folder has its own orchestrator session. Pass `--orch-session ID` to pick a different one. Before each loop the script sends it a short report of the last loop plus the open tasks; it answers with one line:
 
 ```
 DECISION: {"action": "work",  "task": "T2", "brief": "..."}   # run a worker on T2 with this brief
@@ -169,11 +170,14 @@ pil --orchestrator --orch-max-calls 20         # fresh session (<id>-r2, -r3, â€
 
 ## Inspect loops
 
+Worker sessions are saved by pi for the user pil runs as (`~/.pi/agent/sessions/`), so open them as that user, from the project folder (`/resume` lists them there too).
+
 ```bash
 git log --oneline                       # one commit per loop
 git show <hash>                         # full diff of one loop
 cd pil/001-csv-export
 cat logs/iter-03.log                    # agent output for loop 03
+pi --session w001-l03-20261219T101500  # the whole worker session: every read, command, edit
 cat logs/iter-03.test.log               # test output
 cat logs/iter-03.review.log             # reviewer verdict
 cat logs/iter-03.diff                   # diff the reviewer saw

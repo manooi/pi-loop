@@ -42,6 +42,8 @@ Run options:
   --model PATTERN      pi model for every agent         (default: pi's default)
   --review-model P     pi model for the reviewer        (default: same as --model)
   --no-review          skip the reviewer step
+  --no-resume-retries  retry in a fresh worker even after a test failure (default: the first
+                       retry after failed tests continues the worker's pi session)
   --orchestrator       one long-lived agent picks tasks and writes briefs
   --orch-model P       pi model for the orchestrator    (default: same as --model)
   --orch-session ID    orchestrator session             (default: the last one, else new)
@@ -66,6 +68,7 @@ const OPTIONS = {
   model:          { type: 'string' },
   'review-model': { type: 'string' },
   review:         { type: 'boolean' },   // --no-review turns it off
+  'resume-retries': { type: 'boolean' }, // --no-resume-retries turns it off
   orchestrator:   { type: 'boolean' },
   'orch-model':   { type: 'string' },
   'orch-session': { type: 'string' },
@@ -81,7 +84,7 @@ const OPTIONS = {
   help:           { type: 'boolean', short: 'h' },
 };
 const DEFAULTS = {
-  'max-iters': 12, 'max-retries': 2, model: '', review: true,
+  'max-iters': 12, 'max-retries': 2, model: '', review: true, 'resume-retries': true,
   orchestrator: false,
   'allow-dirty': false, step: false, 'dry-run': false,
 };
@@ -248,6 +251,7 @@ const CONFIG = [
   ['model',            'model',                    'pi model for every agent ("" = pi\'s default), e.g. "deepseek/deepseek-v4.1-flash-1214".'],
   ['max-iters',        'max-iters',                'Max loops in one run.'],
   ['max-retries',      'max-retries',              'Attempts per task in one run before the loop stops.'],
+  ['resume-retries',   'resume-retries',           'First retry after failed tests continues the worker\'s pi session (it remembers what it did); false = always a fresh worker.'],
   ['allow-dirty',      'allow-dirty',              'Start even with uncommitted changes (they go into the first loop\'s commit).'],
   ['step',             'step',                     'Pause after every loop.'],
   ['dry-run',          'dry-run',                  'Print the next prompt and stop; don\'t run pi.'],
@@ -330,6 +334,7 @@ export const REVIEW       = opt('review');
 export const ORCHESTRATOR = opt('orchestrator');
 export const ORCH_MODEL   = opt('orch-model') ?? MODEL;
 export const ALLOW_DIRTY  = opt('allow-dirty');
+export const RESUME_RETRIES = opt('resume-retries');
 export const STEP         = opt('step');
 export const DRY_RUN      = opt('dry-run');
 export const PRINT        = flags.print ?? false;
