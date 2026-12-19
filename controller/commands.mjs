@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import {
-  ARGS, CALLER_CWD, CONFIG_FILE, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, PROGRESS, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
+  ARGS, CALLER_CWD, CONFIG_FILE, HOME, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, PROGRESS, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
   die, configText, listWorks, newWork, requireWork, setWork, slugify,
 } from './config.mjs';
 import { KINDS, TESTS, draftOf, findTask, importMarkdown, loadPlan, openTasks, renderPlan, tasksFromDraft, tasksFromPlanner } from './plan.mjs';
@@ -29,13 +29,13 @@ export async function spec() {
   const message = idea
     ? `Idea: ${idea}${PRINT ? '\n\nDo not ask questions: make sensible choices and list them under "## Assumptions".' : ''}`
     : `Review and improve the existing spec at ${SPEC_FILE}.`;
-  const args = ['--append-system-prompt', system, '--tools', 'read,grep,find,ls,write', '--no-session'];
+  const args = ['--append-system-prompt', system, ...writeOnlyArgs(), '--no-session'];
   if (MODEL) args.push('--model', MODEL);
   if (PRINT) args.push('-p');
   args.push(message);
 
   if (!PRINT) say.dim(`pi opens interactively. Answer its questions; it writes ${SPEC_FILE}. Exit pi when done.`);
-  spawnSync('pi', args, { stdio: 'inherit' });
+  spawnSync('pi', args, { stdio: 'inherit', env: writeOnlyEnv() });
 
   warnOutside(before, 'The spec writer');
   if (!existsSync(SPEC_FILE)) {
@@ -45,7 +45,13 @@ export async function spec() {
   say.ok(`Spec: ${SPEC_FILE}. Read it, edit it, then: pil plan`);
 }
 
-// An agent that may write only inside pil/ changed something else: say so.
+// Agents that write only their own files (spec writer, planner): read/search tools
+// plus write, no MCP, and extensions/write-guard.ts blocks writes outside the work
+// folder (pi itself can't limit write to a path).
+const writeOnlyArgs = () => ['--tools', 'read,grep,find,ls,write', '--no-mcp', '-e', resolve(HOME, 'extensions/write-guard.ts')];
+const writeOnlyEnv = () => ({ ...process.env, PIL_WRITE_ONLY: resolve(WORK_DIR) });
+
+// An agent that may write only inside pil/ changed something else anyway: say so.
 // before: `git status --porcelain` lines from before it ran.
 function warnOutside(before, who) {
   const changed = dirtyFiles().filter((l) => !before.has(l) && !statusPath(l).startsWith(`${STATE}/`));
@@ -114,7 +120,7 @@ async function planChat() {
       + blockers(stuck)
     : '';
   const system = fillPrompt('planner.md', existing, { existing: current, spec: specFile, mode: fillPrompt('planner-chat.md', existing, { draft: draftFile }) });
-  const args = ['--append-system-prompt', system, '--tools', 'read,grep,find,ls,write', '--no-session'];
+  const args = ['--append-system-prompt', system, ...writeOnlyArgs(), '--no-session'];
   if (MODEL) args.push('--model', MODEL);
   const ask = stuck.length ? `The loop is stuck on ${stuck.map((t) => t.id).join(', ')}. Show me the plan, why it's stuck, and how you would change the plan to get past it.`
     : start.tasks.length ? 'Show me the current plan and what you would change.' : 'Plan this spec.';
@@ -122,7 +128,7 @@ async function planChat() {
 
   const before = new Set(dirtyFiles());
   say.dim(`pi opens interactively. Talk the plan through; it keeps it in ${draftFile}. Exit pi to save it.`);
-  spawnSync('pi', args, { stdio: 'inherit' });
+  spawnSync('pi', args, { stdio: 'inherit', env: writeOnlyEnv() });
   warnOutside(before, 'The planner');
 
   let draft;
