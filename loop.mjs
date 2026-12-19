@@ -12,11 +12,11 @@
 import { appendFileSync } from 'node:fs';
 import { COMMAND, LOG_DIR, ensureState } from './controller/config.mjs';
 import { run } from './controller/run.mjs';
-import { initConfig, list, mark, plan, spec, status } from './controller/commands.mjs';
+import { initConfig, list, mark, orch, plan, spec, status } from './controller/commands.mjs';
 
 try {
   ensureState();
-  await { run, spec, plan, list, status, mark, 'init-config': initConfig }[COMMAND]();
+  await { run, spec, plan, list, status, mark, orch, 'init-config': initConfig }[COMMAND]();
 } catch (err) {
   // A bug or a failed command in pil itself: short message, full stack in a log.
   const first = String(err?.message ?? err).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' ') || 'unknown error';

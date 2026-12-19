@@ -77,6 +77,7 @@ Per-project defaults go in `pil/config.json`, which every work folder shares. `p
 | `pil list` | Every work folder and how many of its tasks are done. `*` = the one commands use. |
 | `pil status` | Show the current folder's plan and last failures. |
 | `pil mark ID STATE` | Fix a task: `done`, `open`, `manual`, `code`, `red-ok`, `green`. |
+| `pil orch` | Open the folder's orchestrator session in pi (no `/resume` hunting), with its model and read-only tools. Ask why it picked a task, or steer it: it remembers, so the next run follows. Not while `pil` runs in that folder. |
 | `pil init-config` | Write `pil/config.json` with every run option. Flags passed with it are saved; existing values are kept. |
 
 `pil spec` and `pil plan` only write the spec and plan; they never build. pi can't limit its write tool to a path, so pil loads `extensions/write-guard.ts` (`pi -e`): each may write one file (the spec writer `spec.md`, the planner its draft in `logs/`; pil writes `plan.json` and `plan.md` from the draft when you exit pi). Other writes and shell commands are blocked, and the model is told to stick to its file. MCP tools are off. Afterwards pil still warns if anything outside `pil/` changed.
@@ -138,7 +139,7 @@ It stops when all tasks are done, at a manual task, when the same task fails `--
 
 ## Orchestrator mode (`--orchestrator`)
 
-Workers start fresh (apart from the retry above), but one orchestrator agent keeps its memory across loops (`pi --session-id`, read-only tools). The session id is saved in the work folder's `state.json`, so the next run continues it. Each folder has its own orchestrator session. Pass `--orch-session ID` to pick a different one. Before each loop the script sends it a short report of the last loop plus the open tasks; it answers with one line:
+Workers start fresh (apart from the retry above), but one orchestrator agent keeps its memory across loops (`pi --session-id`, read-only tools). The session id is saved in the work folder's `state.json`, so the next run continues it. Each folder has its own orchestrator session. Pass `--orch-session ID` to pick a different one. `pil orch` opens it to talk to it. Before each loop the script sends it a short report of the last loop plus the open tasks; it answers with one line:
 
 ```
 DECISION: {"action": "work",  "task": "T2", "brief": "..."}   # run a worker on T2 with this brief

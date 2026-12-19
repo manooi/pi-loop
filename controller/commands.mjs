@@ -1,10 +1,10 @@
-// The other commands: spec, plan, list, status, mark, init-config.
+// The other commands: spec, plan, list, status, mark, orch, init-config.
 
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import {
-  ARGS, CALLER_CWD, CONFIG_FILE, HOME, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, PROGRESS, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
+  ARGS, CALLER_CWD, CONFIG_FILE, HOME, LOG_DIR, MODEL, ORCH_COMPACT_ARGS, ORCH_MODEL, SAVED_ORCH_SESSION, PLAN_FILE, PLAN_MD, PRINT, PROGRESS, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
   die, configText, listWorks, newWork, requireWork, setWork, slugify,
 } from './config.mjs';
 import { KINDS, TESTS, draftOf, findTask, importMarkdown, loadPlan, openTasks, renderPlan, tasksFromDraft, tasksFromPlanner } from './plan.mjs';
@@ -263,6 +263,23 @@ export function mark() {
 
 // ── init-config ─────────────────────────────────────────────────────
 // Write every run option to config.json: flags given now, else what's there, else defaults.
+// ── orch ────────────────────────────────────────────────────────────
+// Open the work folder's orchestrator session in interactive pi (instead of
+// pi + /resume): same session, model and read-only tools as in the loop. What you
+// tell it stays in its memory, so it steers the next run's choices.
+export function orch() {
+  requireWork();
+  if (ARGS.length) die('Usage: pil orch (pick another session with --orch-session ID)');
+  if (!SAVED_ORCH_SESSION) die(`No orchestrator session in ${WORK_DIR} yet: it starts with the first loop of pil --orchestrator.`);
+  say.dim(`orchestrator session ${SAVED_ORCH_SESSION} (read-only tools). Exit pi to return.`);
+  say.dim('Not while pil runs in this folder: both would write to the session.');
+  const args = ['--session-id', SAVED_ORCH_SESSION, ...READ_ONLY_PI_ARGS, ...ORCH_COMPACT_ARGS];
+  if (ORCH_MODEL) args.push('--model', ORCH_MODEL);
+  const r = spawnSync('pi', args, { stdio: 'inherit' });
+  if (r.error) die(`could not start pi: ${r.error.message}`);
+  process.exitCode = r.status ?? 1;
+}
+
 export function initConfig() {
   const had = existsSync(CONFIG_FILE);
   writeFileSync(CONFIG_FILE, configText());

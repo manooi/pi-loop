@@ -31,6 +31,8 @@ Commands:
                        drop. It sees why the loop is stuck, if it is
   list                 all work folders and how far each one is
   status               show the plan and last failures
+  orch                 open the folder's orchestrator session in pi, to ask it
+                       things or steer it (not while pil runs in this folder)
   mark ID STATE        STATE: done | open | manual | code | red-ok | green
   init-config          write pil/config.json (shared by all folders) with every run option
                        (flags given are saved; existing values kept; null = default)
@@ -88,7 +90,7 @@ const DEFAULTS = {
   orchestrator: false,
   'allow-dirty': false, step: false, 'dry-run': false,
 };
-const COMMANDS = ['run', 'spec', 'plan', 'list', 'status', 'mark', 'init-config'];
+const COMMANDS = ['run', 'spec', 'plan', 'list', 'status', 'mark', 'orch', 'init-config'];
 
 export function die(msg, usage = false) { console.error(usage ? `${msg}\n\n${USAGE}` : msg); process.exit(1); }
 
@@ -349,7 +351,9 @@ export const WORK_FLAG = flags.work;
 }
 
 // Orchestrator session: flag, else the one the last run saved (in the work folder), else new.
-export const ORCH_SESSION = flags['orch-session'] ?? (STATE_FILE && readJson(STATE_FILE, {}).orchSession)
+// The session a run used (or --orch-session), else null: `pil orch` opens it.
+export const SAVED_ORCH_SESSION = flags['orch-session'] ?? (STATE_FILE && readJson(STATE_FILE, {}).orchSession) ?? null;
+export const ORCH_SESSION = SAVED_ORCH_SESSION
   ?? `orch-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}`;
 if (!/^[A-Za-z0-9._-]+$/.test(ORCH_SESSION)) die('--orch-session may only use letters, numbers, ".", "_" and "-"');
 export function saveOrchSession(id) {
