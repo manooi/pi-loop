@@ -23,6 +23,11 @@ export default function (pi) {
   if (!only) return;
   const allowed = real(resolve(only));
 
+  // Show it's on: a footer line in pi's TUI (no UI in print mode).
+  pi.on('session_start', async (_event, ctx) => {
+    if (ctx?.hasUI) ctx.ui.setStatus('pil-write-guard', `🔒 pil: writes only ${allowed}`);
+  });
+
   pi.on('tool_call', async (event, ctx) => {
     if (event.toolName === 'bash') return { block: true, reason: 'No shell here. You plan; the loop builds.' };
     if (!WRITE_TOOLS.has(event.toolName)) return;
