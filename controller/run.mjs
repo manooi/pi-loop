@@ -1,13 +1,13 @@
-// `pi-loop run`: build the open tasks, one per loop, until done or stopped.
+// `pil run`: build the open tasks, one per loop, until done or stopped.
 // Each task: coder → tests → independent reviewer → commit. Failures retry
 // with the reason fed back; after --max-retries failures, stop for a human.
 // With --orchestrator, a long-lived agent picks each task and writes the brief.
 
-import { ALLOW_DIRTY, DRY_RUN, LOG_DIR, MAX_ITERS, MAX_RETRIES, ORCHESTRATOR, STEP } from './config.mjs';
+import { ALLOW_DIRTY, DRY_RUN, LOG_DIR, MAX_ITERS, MAX_RETRIES, ORCHESTRATOR, STATE, STEP, WORK_DIR, gitignoreChangeIsOurs } from './config.mjs';
 import { say, waitForEnter } from './say.mjs';
 import { workableTasks, openTasks } from './plan.mjs';
 import { readPlan, writePlan } from './store.mjs';
-import { dirtyFiles, git, hasCommits } from './shell.mjs';
+import { dirtyFiles, git, hasCommits, statusPath } from './shell.mjs';
 import { initSummary, pastLoopCount, printSummary } from './summary.mjs';
 import { buildPrompt } from './prompt.mjs';
 import { printBanner, runIteration } from './iteration.mjs';
@@ -19,7 +19,7 @@ function stopReason(plan) {
   if (open.length === 0) return { done: true, msg: 'All tasks done.' };
   if (workableTasks(plan).length === 0) {
     const t = open[0];   // first open task is manual
-    return { msg: `${t.id} is a manual task: ${t.desc}\nDo it, then run: pi-loop mark ${t.id} done` };
+    return { msg: `${t.id} is a manual task: ${t.desc}\nDo it, then run: pil mark ${t.id} done` };
   }
   return null;
 }
@@ -29,8 +29,11 @@ export async function run() {
   initSummary();
 
   // The first loop commits with `git add -A`: don't sweep the user's own edits into it.
-  // The plan's source file is fine (pi-loop mark ticks boxes in it).
-  const dirty = dirtyFiles().filter((l) => !plan.source || !l.endsWith(` ${plan.source}`));
+  // pil's own files are fine (spec, plan, notes: they belong in that commit), and so is
+  // the plan's source file and the .gitignore lines pil adds.
+  const ours = (path) => path.startsWith(`${STATE}/`) || path === plan.source
+    || (path === '.gitignore' && gitignoreChangeIsOurs());
+  const dirty = dirtyFiles().filter((l) => !ours(statusPath(l)));
   if (dirty.length && !ALLOW_DIRTY && !DRY_RUN) {
     say.fail('Uncommitted changes — commit or stash them first (or pass --allow-dirty):');
     console.log(dirty.map((l) => `  ${l}`).join('\n'));
@@ -39,7 +42,8 @@ export async function run() {
   }
   if (!hasCommits()) git('commit', '-q', '--allow-empty', '-m', 'loop 00: start');   // something to diff against
 
-  let iter = pastLoopCount();   // continue numbering from earlier runs
+  say.dim(`work: ${WORK_DIR}/`);
+  let iter = pastLoopCount();   // continue numbering from earlier runs (of this work folder)
   let lastId = null;            // task worked on in the previous loop
   let retries = 0;              // consecutive attempts at that same task (this run)
   let runs = 0;                 // loops done in THIS run

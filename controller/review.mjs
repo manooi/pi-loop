@@ -1,7 +1,7 @@
 // Independent review: a second pi run, read-only tools only, judges the task's diff.
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { LOG_DIR, READ_ONLY_PI_ARGS, REVIEW_MODEL } from './config.mjs';
+import { LOG_DIR, PLAN_FILE, PLAN_MD, READ_ONLY_PI_ARGS, REVIEW_MODEL } from './config.mjs';
 import { git, runPi } from './shell.mjs';
 import { fillPrompt, taskSection } from './prompt.mjs';
 import { say } from './say.mjs';
@@ -10,9 +10,11 @@ import { say } from './say.mjs';
 // The diff is from task.base (commit before the FIRST attempt), so the reviewer
 // sees the whole task's change, not just the latest retry.
 export async function review({ n, plan, task }) {
-  git('add', '-A');   // stage everything so the diff includes new files (.pi-loop/ is ignored)
+  git('add', '-A');   // stage everything so the diff includes new files (logs are git-ignored)
   const diffFile = `${LOG_DIR}/iter-${n}.diff`;
-  writeFileSync(diffFile, git('--no-pager', 'diff', '--cached', task.base) + '\n');
+  // Leave out the plan: the loop writes it (task state, last failure), not the worker.
+  const skip = [PLAN_FILE, PLAN_MD].map((f) => `:(exclude)${f}`);
+  writeFileSync(diffFile, git('--no-pager', 'diff', '--cached', task.base, '--', '.', ...skip) + '\n');
 
   const prompt = [
     fillPrompt('reviewer.md', plan),
@@ -33,7 +35,7 @@ export async function review({ n, plan, task }) {
 // Reviewer has no write tools, but as a backstop (e.g. an extension adds one),
 // throw away anything it changed: the coder's work is staged, so restoring the
 // working tree from the index and removing untracked files only removes the
-// reviewer's edits. .pi-loop/ is ignored by git, so its logs are safe.
+// reviewer's edits. Logs are git-ignored, so `git clean` leaves them alone.
 function undoReviewerEdits() {
   const dirty = git('status', '--porcelain').split('\n').some((l) => l && l[1] !== ' ');
   if (!dirty) return;

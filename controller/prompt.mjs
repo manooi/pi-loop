@@ -1,12 +1,12 @@
-// Prompts: a file from prompts/ with {spec} {plan} {progress} {testCmd} filled in,
+// Prompts: a file from prompts/ with {spec} {plan} {planJson} {progress} {logs} {testCmd} filled in,
 // plus the task, the orchestrator's brief and retry feedback.
 
 import { readFileSync } from 'node:fs';
-import { PLAN_MD, PROGRESS, TEST_CMD, promptFile } from './config.mjs';
+import { LOG_DIR, PLAN_FILE, PLAN_MD, PROGRESS, TEST_CMD, promptFile } from './config.mjs';
 import { specPath } from './store.mjs';
 
 export function fillPrompt(name, plan, extra = {}) {
-  const values = { spec: specPath(plan), plan: PLAN_MD, progress: PROGRESS, testCmd: TEST_CMD, ...extra };
+  const values = { spec: specPath(plan), plan: PLAN_MD, planJson: PLAN_FILE, progress: PROGRESS, logs: LOG_DIR, testCmd: TEST_CMD, ...extra };
   return readFileSync(promptFile(name), 'utf8').trimEnd()
     .replace(/\{(\w+)\}/g, (m, key) => (key in values ? values[key] : m));
 }

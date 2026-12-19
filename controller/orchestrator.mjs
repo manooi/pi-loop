@@ -14,7 +14,7 @@ let calls = 0;      // calls to the current session (first one includes the inst
 let generation = 1; // bumps when --orch-max-calls starts a fresh session
 let session = ORCH_SESSION;
 // Log numbering continues across runs of the same session (no overwrites).
-let totalCalls = existsSync(LOG_DIR) ? readdirSync(LOG_DIR).filter((f) => f.startsWith(`${ORCH_SESSION}-`)).length : 0;
+let totalCalls = LOG_DIR && existsSync(LOG_DIR) ? readdirSync(LOG_DIR).filter((f) => f.startsWith(`${ORCH_SESSION}-`)).length : 0;
 
 const MAX_FEEDBACK = 2000;   // chars of failure detail per report — keeps the session small
 

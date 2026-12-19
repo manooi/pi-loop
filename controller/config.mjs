@@ -1,26 +1,38 @@
 // Command line + per-project config + paths.
-// Run from inside any git repo: the repo root is the project, state lives in
-// <root>/.pi-loop/ (ignored by git via its own .gitignore).
-// Option value: flag, else .pi-loop/config.json, else default.
+// Run from inside any git repo: the repo root is the project, and pil's files live
+// in <root>/pil/. The spec, plan, progress notes and config are committed with the
+// project; logs and local state are listed in the project's .gitignore (IGNORED).
+// Option value: flag, else pil/config.json, else default.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { loadPlan, savePlan } from './plan.mjs';
+import { WORK_RE, nextWorkName, pickWork, slugify, workNumber } from './work.mjs';
+export { slugify };
 
-export const USAGE = `Usage: pi-loop [command] [options]
+export const USAGE = `Usage: pil [command] [options]
+
+Each spec + plan gets its own folder, pil/NNN-name/ (e.g. pil/003-csv-export/), committed
+with the project. Commands use the newest folder with open tasks; --work picks another.
 
 Commands:
   run (default)        build the open tasks, one per loop; resumes where it stopped
-  spec "<idea>"        write .pi-loop/spec.md with pi (interactive; --print: no questions)
-  plan                 turn the spec into tasks (--replace or --append if a plan exists)
-  import FILE          use a markdown checklist as spec + plan (boxes get ticked there too)
+  spec "<idea>"        new folder; pi writes its spec.md (interactive; --print: no questions).
+                       No idea: improve the current folder's spec
+  plan FILE            new folder from your markdown checklist: FILE moves in as spec.md,
+                       its "- [ ]" boxes are the tasks (ticked there as tasks pass)
+  plan                 pi turns the folder's spec.md into tasks
+                       (--replace or --append if it has a plan)
+  list                 all work folders and how far each one is
   status               show the plan and last failures
   mark ID STATE        STATE: done | open | manual | code | red-ok | green
-  init-config          write .pi-loop/config.json with every run option (flags given are saved;
-                       existing values kept; null = default)
+  init-config          write pil/config.json (shared by all folders) with every run option
+                       (flags given are saved; existing values kept; null = default)
 
 Run options:
+  -w, --work NUM|NAME  which work folder (default: the newest with open tasks)
   --max-iters N        max loops in this run            (default 12)
   --max-retries N      attempts per task in this run    (default 2)
   --model PATTERN      pi model for every agent         (default: pi's default)
@@ -39,7 +51,7 @@ Run options:
   --dry-run            print the next prompt, don't run pi
   -h, --help           show this help
 
-Defaults for run options can go in .pi-loop/config.json (pi-loop init-config writes
+Defaults for run options can go in pil/config.json (pil init-config writes
 them all, with comments):
   { "test-cmd": "pnpm gates --base {base}", "orchestrator": { "enabled": true } }`;
 
@@ -62,6 +74,7 @@ const OPTIONS = {
   print:          { type: 'boolean' },   // spec
   replace:        { type: 'boolean' },   // plan
   append:         { type: 'boolean' },   // plan
+  work:           { type: 'string', short: 'w' },   // which work folder
   help:           { type: 'boolean', short: 'h' },
 };
 const DEFAULTS = {
@@ -69,7 +82,7 @@ const DEFAULTS = {
   'test-cmd': 'npm test --silent', orchestrator: false,
   'allow-dirty': false, step: false, 'dry-run': false,
 };
-const COMMANDS = ['run', 'spec', 'plan', 'import', 'status', 'mark', 'init-config'];
+const COMMANDS = ['run', 'spec', 'plan', 'list', 'status', 'mark', 'init-config'];
 
 export function die(msg, usage = false) { console.error(usage ? `${msg}\n\n${USAGE}` : msg); process.exit(1); }
 
@@ -84,7 +97,7 @@ const { values: flags, positionals } = parse();
 if (flags.help) { console.log(USAGE); process.exit(0); }
 
 export const COMMAND = positionals[0] ?? 'run';
-export const ARGS = positionals.slice(1);   // e.g. import FILE, mark ID STATE
+export const ARGS = positionals.slice(1);   // e.g. plan FILE, mark ID STATE
 if (!COMMANDS.includes(COMMAND)) die(`unknown command "${COMMAND}"`, true);
 
 // ── Paths ───────────────────────────────────────────────────────────
@@ -92,28 +105,108 @@ export const HOME = resolve(import.meta.dirname, '..');   // pi-loop install (pr
 export const CALLER_CWD = process.cwd();                   // FILE arguments are relative to this
 
 const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
-if (top.status !== 0) die('pi-loop: not inside a git repo. Run it from your project (git init first if it is new).');
+if (top.status !== 0) die('pil: not inside a git repo. Run it from your project (git init first if it is new).');
 export const ROOT = top.stdout.trim();
 process.chdir(ROOT);   // every path below is relative to the project root
 
-export const STATE      = '.pi-loop';
-export const LOG_DIR    = `${STATE}/logs`;
-export const SUMMARY    = `${STATE}/summary.tsv`;
-export const PLAN_FILE  = `${STATE}/plan.json`;
-export const PLAN_MD    = `${STATE}/plan.md`;
-export const SPEC_FILE  = `${STATE}/spec.md`;
-export const PROGRESS   = `${STATE}/progress.md`;
-const STATE_FILE        = `${STATE}/state.json`;
-export const CONFIG_FILE = `${STATE}/config.json`;
+export const STATE       = 'pil';                    // pil's folder in the project
+export const CONFIG_FILE = `${STATE}/config.json`;    // shared by every work folder
+// Not committed: run output and this machine's state. Kept in the project's .gitignore.
+export const IGNORED     = [`${STATE}/*/logs/`, `${STATE}/*/summary.tsv`, `${STATE}/*/state.json`];
+const IGNORE_HEADER      = '# pil: run logs and local state';
+const OLD_STATE          = '.pi-loop';   // where an older version kept everything (git-ignored)
 
-// Create .pi-loop/ with a .gitignore of "*": git ignores the whole folder and
-// the project's own .gitignore stays untouched.
-export function ensureState() {
+// One folder per spec + plan: pil/NNN-slug/ (see work.mjs). These paths point
+// into the current one; setWork() moves them (ES module exports are live).
+export let WORK = null;   // folder name, e.g. "003-csv-export"
+export let WORK_DIR, LOG_DIR, SUMMARY, PLAN_FILE, PLAN_MD, SPEC_FILE, PROGRESS, STATE_FILE;
+export function setWork(name) {
+  WORK = name;
+  WORK_DIR = `${STATE}/${name}`;
+  LOG_DIR = `${WORK_DIR}/logs`;
+  SUMMARY = `${WORK_DIR}/summary.tsv`;
+  PLAN_FILE = `${WORK_DIR}/plan.json`;
+  PLAN_MD = `${WORK_DIR}/plan.md`;
+  SPEC_FILE = `${WORK_DIR}/spec.md`;
+  PROGRESS = `${WORK_DIR}/progress.md`;
+  STATE_FILE = `${WORK_DIR}/state.json`;
   mkdirSync(LOG_DIR, { recursive: true });
-  if (!existsSync(`${STATE}/.gitignore`)) writeFileSync(`${STATE}/.gitignore`, '# pi-loop state, not part of the project\n*\n');
 }
 
-// .pi-loop/prompts/<name> overrides the prompt shipped with pi-loop.
+// Work folders in number order.
+export function listWorks() {
+  if (!existsSync(STATE)) return [];
+  return readdirSync(STATE, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && WORK_RE.test(d.name))
+    .map((d) => d.name)
+    .sort((a, b) => workNumber(a) - workNumber(b));
+}
+const isOpen = (name) => {
+  const plan = loadPlan(`${STATE}/${name}/plan.json`);
+  return !plan || plan.tasks.some((t) => t.status === 'open');
+};
+
+// Start a new work folder (pil spec "<idea>", pil plan FILE) and switch to it.
+export function newWork(slug) {
+  setWork(nextWorkName(listWorks(), slug));
+  return WORK;
+}
+
+// Commands that need a work folder call this first.
+export function requireWork() {
+  if (!WORK) die('No work in pil/ yet. Start one:\n  pil plan FILE             (your markdown checklist)\n  pil spec "<idea>"  then  pil plan');
+}
+
+// Create pil/ and make sure the project's .gitignore lists IGNORED.
+export function ensureState() {
+  mkdirSync(STATE, { recursive: true });
+  const text = existsSync('.gitignore') ? readFileSync('.gitignore', 'utf8') : '';
+  const have = new Set(text.split('\n').map((l) => l.trim()));
+  const missing = IGNORED.filter((l) => !have.has(l));
+  if (!missing.length) return;
+  const gap = !text ? '' : text.endsWith('\n') ? '\n' : '\n\n';
+  writeFileSync('.gitignore', `${text}${gap}${IGNORE_HEADER}\n${missing.join('\n')}\n`);
+  console.log(`pil: added ${missing.join(', ')} to .gitignore (it goes into the next commit)`);
+}
+
+// True if the only uncommitted change to .gitignore is lines ensureState adds,
+// so the first loop's commit may take it.
+export function gitignoreChangeIsOurs() {
+  const head = spawnSync('git', ['show', 'HEAD:.gitignore'], { encoding: 'utf8' });
+  const before = (head.status === 0 ? head.stdout : '').trimEnd();
+  const now = existsSync('.gitignore') ? readFileSync('.gitignore', 'utf8') : '';
+  if (!now.startsWith(before)) return false;
+  const ours = new Set([...IGNORED, IGNORE_HEADER, '']);
+  return now.slice(before.length).split('\n').every((l) => ours.has(l.trim()));
+}
+
+// An older version kept one spec + plan in .pi-loop/ (all git-ignored). Move it,
+// once, into pil/001-<name>/; config.json and prompts/ go to pil/.
+function migrateOldState() {
+  if (!existsSync(OLD_STATE) || existsSync(STATE)) return;
+  const plan = loadPlan(`${OLD_STATE}/plan.json`);
+  const src = plan?.source ?? '';
+  const own = src.startsWith(`${OLD_STATE}/`);   // spec.md, or a copied source-x.md
+  const name = basename(src).replace(/^source-/, '').replace(/\.[^.]+$/, '');
+  const dir = `${STATE}/001-${slugify(name && name !== 'spec' ? name : 'work')}`;
+  mkdirSync(dir, { recursive: true });
+  for (const f of readdirSync(OLD_STATE)) {
+    if (f === '.gitignore') continue;   // its "*" would hide the spec and plan
+    const to = ['config.json', 'prompts'].includes(f) ? `${STATE}/${f}`
+      : own && `${OLD_STATE}/${f}` === src ? `${dir}/spec.md`
+      : `${dir}/${f}`;
+    renameSync(`${OLD_STATE}/${f}`, to);
+  }
+  rmSync(OLD_STATE, { recursive: true, force: true });
+  if (plan) {
+    if (own) plan.source = `${dir}/spec.md`;
+    savePlan(`${dir}/plan.json`, plan, `${dir}/plan.md`);
+  }
+  console.log(`pil: moved ${OLD_STATE}/ to ${dir}/ (config.json, prompts/ to ${STATE}/). Commit ${STATE}/; logs are git-ignored.`);
+}
+migrateOldState();   // before config.json is read
+
+// pil/prompts/<name> overrides the prompt shipped with pi-loop.
 export function promptFile(name) {
   const own = join(STATE, 'prompts', name);
   return existsSync(own) ? own : join(HOME, 'prompts', name);
@@ -163,7 +256,7 @@ const CONFIG = [
   ['orch-compact-pct', 'orchestrator.compact-pct', 'Compact above this % of its context window, 1-95 (null = compactPct in pi settings).'],
   ['compact-ext',      'orchestrator.compact-ext', 'Path to the pi-compact-pct extension file (only if the pi-extensions package isn\'t installed).'],
   ['orch-max-calls',   'orchestrator.max-calls',   'Start a fresh orchestrator session after this many calls, about one per task (null = never).\n'
-    + 'Count restarts each pi-loop run. Suggested: null normally (compaction caps context);\n'
+    + 'Count restarts each pil run. Suggested: null normally (compaction caps context);\n'
     + '10-20 if it drifts on a long plan (repeats old advice, mixes up tasks). 1 = no memory: turn it off instead.'],
 ];
 const GROUPS = { review: 'The reviewer: checks each task\'s diff, read-only.', orchestrator: 'The orchestrator (see README).' };
@@ -212,8 +305,8 @@ export function configText() {
     const inner = CONFIG.filter(([, path]) => path.startsWith(`${group}.`)).map((c) => entry('    ', c));
     return `  // ${help}\n  ${JSON.stringify(group)}: {\n${inner.join(',\n\n')}\n  }`;
   });
-  return `// pi-loop defaults for this project. Flags on the command line override them.\n`
-    + `// null = built-in default. Written by \`pi-loop init-config\` (rerun keeps values, rewrites comments).\n`
+  return `// pil defaults for this project. Flags on the command line override them.\n`
+    + `// null = built-in default. Written by \`pil init-config\` (rerun keeps values, rewrites comments).\n`
     + `{\n${[...top, ...groups].join(',\n\n')}\n}\n`;
 }
 
@@ -238,8 +331,16 @@ export const PRINT        = flags.print ?? false;
 export const REPLACE      = flags.replace ?? false;
 export const APPEND       = flags.append ?? false;
 
-// Orchestrator session: flag, else the one the last run saved, else new.
-export const ORCH_SESSION = flags['orch-session'] ?? readJson(STATE_FILE, {}).orchSession
+// Work folder: --work, else the newest one with open tasks (or no plan yet).
+export const WORK_FLAG = flags.work;
+{
+  const picked = pickWork(listWorks().map((name) => ({ name, open: isOpen(name) })), WORK_FLAG);
+  if (picked.error) die(picked.error);
+  if (picked.name) setWork(picked.name);
+}
+
+// Orchestrator session: flag, else the one the last run saved (in the work folder), else new.
+export const ORCH_SESSION = flags['orch-session'] ?? (STATE_FILE && readJson(STATE_FILE, {}).orchSession)
   ?? `orch-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}`;
 if (!/^[A-Za-z0-9._-]+$/.test(ORCH_SESSION)) die('--orch-session may only use letters, numbers, ".", "_" and "-"');
 export function saveOrchSession(id) {

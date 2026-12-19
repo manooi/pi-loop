@@ -1,4 +1,4 @@
-// .pi-loop/summary.tsv: one tab-separated row per loop.
+// pil/NNN-x/summary.tsv: one tab-separated row per loop of that work folder (git-ignored).
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { LOG_DIR, SUMMARY } from './config.mjs';

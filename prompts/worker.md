@@ -17,6 +17,6 @@ Do ONLY the task assigned below. Do not start other tasks.
    - Files: <changed files>
    - Notes: <decisions / gotchas the next iteration should know>
    ```
-5. Do NOT run git commands. Do NOT edit `{plan}` or `.pi-loop/plan.json`, and do not tick or change checkboxes in `{spec}`: the loop marks the task done after the tests and an independent review pass, then commits. Edit the spec's text only if the task asks you to.
+5. Do NOT run git commands. Do NOT edit `{plan}` or `{planJson}`, and do not tick or change checkboxes in `{spec}`: the loop marks the task done after the tests and an independent review pass, then commits. Edit the spec's text only if the task asks you to.
 
 If you cannot finish (blocked), write the reason in `{progress}` under `## <task id> — BLOCKED` and stop.

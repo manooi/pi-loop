@@ -1,7 +1,7 @@
 // One loop iteration: run pi → verify (changes + tests + review) → mark done → commit → report.
 
 import { readFileSync } from 'node:fs';
-import { LOG_DIR, MODEL, REVIEW, TEST_CMD } from './config.mjs';
+import { LOG_DIR, MODEL, REVIEW, STATE, TEST_CMD, WORK } from './config.mjs';
 import { say } from './say.mjs';
 import { git, runPi, runTests } from './shell.mjs';
 import { review } from './review.mjs';
@@ -27,7 +27,8 @@ async function verify({ n, plan, task, piCode }) {
   if (piCode !== 0) return fail(`pi exit ${piCode}`);
 
   git('add', '-A');
-  if (!git('diff', '--cached', '--name-only', task.base)) return fail('no changes', 'You changed no files. Do the task.');
+  // pil/ doesn't count: the loop writes plan.json there, and notes alone aren't the task.
+  if (!git('diff', '--cached', '--name-only', task.base, '--', '.', `:(exclude)${STATE}`)) return fail('no changes', 'You changed no files. Do the task.');
 
   if (task.tests === 'red-ok') {
     say.dim(`${task.id} is red-ok: tests may fail, skipping the test gate`);
@@ -50,7 +51,7 @@ async function verify({ n, plan, task, piCode }) {
 function checkpoint(n, task, { status, reason }) {
   git('add', '-A');
   const files = git('diff', '--cached', '--name-only').split('\n').filter(Boolean).length;
-  git('commit', '-qm', `loop ${n}: ${task.id} ${status}${reason ? ` (${reason})` : ''}`, '--allow-empty');
+  git('commit', '-qm', `${WORK.slice(0, WORK.indexOf('-'))} loop ${n}: ${task.id} ${status}${reason ? ` (${reason})` : ''}`, '--allow-empty');
   return files;
 }
 

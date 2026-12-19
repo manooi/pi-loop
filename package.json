@@ -3,8 +3,18 @@
   "version": "0.2.0",
   "description": "Outer loop that drives the pi coding agent to build a project one task per loop",
   "type": "module",
-  "bin": { "pi-loop": "loop.mjs" },
-  "scripts": { "test": "node --test 'controller/*.test.mjs'" },
-  "engines": { "node": ">=24" },
-  "files": ["loop.mjs", "controller/", "prompts/"]
+  "bin": {
+    "pil": "loop.mjs"
+  },
+  "scripts": {
+    "test": "node --test 'controller/*.test.mjs'"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "loop.mjs",
+    "controller/",
+    "prompts/"
+  ]
 }

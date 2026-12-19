@@ -1,23 +1,29 @@
-// The other commands: spec, plan, import, status, mark, init-config.
+// The other commands: spec, plan, list, status, mark, init-config.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, relative, resolve } from 'node:path';
+import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
 import {
-  APPEND, ARGS, CALLER_CWD, CONFIG_FILE, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, die, configText,
+  APPEND, ARGS, CALLER_CWD, CONFIG_FILE, LOG_DIR, MODEL, PLAN_FILE, PLAN_MD, PRINT, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
+  die, configText, listWorks, newWork, requireWork, setWork, slugify,
 } from './config.mjs';
 import { KINDS, TESTS, findTask, importMarkdown, loadPlan, openTasks, renderPlan, tasksFromPlanner } from './plan.mjs';
 import { markDone, readPlan, specPath, writePlan } from './store.mjs';
 import { fillPrompt } from './prompt.mjs';
-import { dirtyFiles, runPi } from './shell.mjs';
+import { dirtyFiles, git, runPi, statusPath } from './shell.mjs';
 import { say } from './say.mjs';
 
 // ── spec ────────────────────────────────────────────────────────────
-// pi writes .pi-loop/spec.md. Interactive by default, so it can ask questions.
-// pi can't limit writes to one file, so: check afterwards that nothing else changed.
+// pi writes pil/NNN-<idea>/spec.md. Interactive by default, so it can ask questions.
+// An idea starts a new work folder (unless --work names one); no idea = improve the
+// current folder's spec. pi can't limit writes to one file, so: check afterwards
+// that nothing else changed.
 export async function spec() {
   const idea = ARGS.join(' ').trim();
-  if (!idea && !existsSync(SPEC_FILE)) die('Usage: pi-loop spec "<what you want to build>"');
+  const created = idea && !WORK_FLAG;
+  if (created) newWork(slugify(idea));
+  else if (!idea) requireWork();
+  if (!idea && !existsSync(SPEC_FILE)) die('Usage: pil spec "<what you want to build>"');
   const before = new Set(dirtyFiles());
   const system = fillPrompt('spec-writer.md', null, { spec: SPEC_FILE });
   const message = idea
@@ -31,23 +37,30 @@ export async function spec() {
   if (!PRINT) say.dim(`pi opens interactively. Answer its questions; it writes ${SPEC_FILE}. Exit pi when done.`);
   spawnSync('pi', args, { stdio: 'inherit' });
 
-  const changed = dirtyFiles().filter((l) => !before.has(l));
+  const changed = dirtyFiles().filter((l) => !before.has(l) && !statusPath(l).startsWith(`${STATE}/`));
   if (changed.length) {
-    say.fail('The spec writer changed files outside .pi-loop/ (it should not have):');
+    say.fail(`The spec writer changed files outside ${STATE}/ (it should not have):`);
     console.log(changed.map((l) => `  ${l}`).join('\n'));
     console.log('Check with `git status` / `git diff`, and undo what you don\'t want.');
   }
-  if (!existsSync(SPEC_FILE)) die(`No ${SPEC_FILE} was written.`);
-  say.ok(`Spec: ${SPEC_FILE}. Read it, edit it, then: pi-loop plan`);
+  if (!existsSync(SPEC_FILE)) {
+    if (created) rmSync(WORK_DIR, { recursive: true, force: true });   // don't leave an empty folder
+    die(`No ${SPEC_FILE} was written.`);
+  }
+  say.ok(`Spec: ${SPEC_FILE}. Read it, edit it, then: pil plan`);
 }
 
 // ── plan ────────────────────────────────────────────────────────────
-// A read-only pi run turns the spec into tasks (a JSON array at the end).
+// plan FILE: a markdown checklist is the plan (see planFromFile).
+// plan: a read-only pi run turns the work folder's spec.md into tasks (a JSON array at the end).
 export async function plan() {
+  if (ARGS.length) return planFromFile();
+  requireWork();
   const existing = loadPlan(PLAN_FILE);
   if (existing && !REPLACE && !APPEND) die(`${PLAN_FILE} exists. Use --replace (start over) or --append (add tasks for new parts of the spec).`);
   const specFile = existing?.source ?? SPEC_FILE;
-  if (!existsSync(specFile)) die(`No spec at ${specFile}. Write one: pi-loop spec "<idea>" (or by hand).`);
+  if (!existsSync(specFile)) die(`No spec at ${specFile}. Write one: pil spec "<idea>" (or by hand).`);
+  say.dim(`work: ${WORK_DIR}/`);
 
   const current = APPEND && existing
     ? `\n## Existing tasks (keep them; add ONLY tasks for parts of the spec they don't cover — an empty array is fine)\n${existing.tasks.map((t) => `- [${t.status === 'done' ? 'x' : ' '}] ${t.id}: ${t.desc}`).join('\n')}\n`
@@ -67,7 +80,7 @@ export async function plan() {
   const next = { source: specFile, tasks: [...keep, ...tasks] };
   writePlan(next);
   console.log(renderPlan(next));
-  say.ok(`${tasks.length} task(s) ${APPEND ? 'added' : 'planned'}. Edit with \`pi-loop mark\`, then run: pi-loop`);
+  say.ok(`${tasks.length} task(s) ${APPEND ? 'added' : 'planned'}. Edit with \`pil mark\`, then run: pil`);
 }
 
 // Last ```json block holding an array.
@@ -79,36 +92,62 @@ function parsePlannerJson(output) {
   return null;
 }
 
-// ── import ──────────────────────────────────────────────────────────
-// A markdown checklist becomes the plan; the file itself is the spec.
-// Inside the repo: referenced (boxes get ticked there). Outside: copied into .pi-loop/.
-export function importFile() {
-  const [file] = ARGS;
-  if (!file) die('Usage: pi-loop import FILE');
+// ── plan FILE ───────────────────────────────────────────────────────
+// A markdown checklist becomes the plan, in a new work folder pil/NNN-<file name>/.
+// The file moves there as spec.md (git mv if tracked; copied if outside the repo),
+// so each feature's spec, plan and notes live together. Its boxes get ticked as
+// tasks pass. A work folder's own spec.md is read again in place (needs --replace).
+function planFromFile() {
+  const [file, ...extra] = ARGS;
+  if (extra.length) die('Usage: pil plan [FILE]');
+  if (APPEND) die('--append works only without FILE (it asks pi for tasks the spec still needs).');
   const abs = resolve(CALLER_CWD, file);
   if (!existsSync(abs)) die(`${abs} not found`);
-  if (loadPlan(PLAN_FILE) && !REPLACE) die(`${PLAN_FILE} exists. Use --replace to import over it.`);
-
-  let source = relative(ROOT, abs);
-  if (source.startsWith('..') || source.startsWith('/')) {
-    source = `${STATE}/source-${basename(abs)}`;   // not plan.md: that name is the generated view
-    copyFileSync(abs, source);
-    say.dim(`${file} is outside this repo: copied to ${source}`);
-  }
-  const tasks = importMarkdown(readFileSync(source, 'utf8'));
+  const tasks = importMarkdown(readFileSync(abs, 'utf8'));
   if (!tasks.length) die(`No "- [ ]" checkboxes found in ${file}.`);
 
-  const plan = { source, tasks };
+  const rel = relative(ROOT, abs);
+  const inRepo = !rel.startsWith('..') && !isAbsolute(rel);
+  const own = rel.match(new RegExp(`^${STATE}/([^/]+)/spec\\.md$`));
+  if (own && listWorks().includes(own[1])) {
+    setWork(own[1]);
+    if (loadPlan(PLAN_FILE) && !REPLACE) die(`${PLAN_FILE} exists. Use --replace to plan ${WORK} again from its spec.`);
+  } else {
+    if (WORK_FLAG) die('pil plan FILE starts a new work folder: leave out --work.');
+    newWork(slugify(basename(abs).replace(/\.[^.]+$/, '')));
+    const tracked = inRepo && spawnSync('git', ['ls-files', '--error-unmatch', rel], { stdio: 'ignore' }).status === 0;
+    if (tracked) git('mv', rel, SPEC_FILE);
+    else if (inRepo) renameSync(abs, SPEC_FILE);
+    else copyFileSync(abs, SPEC_FILE);
+    say.dim(`${file} ${inRepo ? 'moved' : 'copied'} to ${SPEC_FILE}`);
+  }
+
+  const plan = { source: SPEC_FILE, tasks };
   writePlan(plan);
   console.log(renderPlan(plan));
   const n = (f) => tasks.filter(f).length;
-  say.ok(`Imported ${tasks.length} tasks (${n((t) => t.status === 'done')} already done, ${n((t) => t.tests === 'red-ok')} red-ok, ${n((t) => t.kind === 'manual')} manual).`);
-  say.dim('red-ok/manual are guesses from the text — fix any with `pi-loop mark ID STATE`.');
+  say.ok(`${WORK}: ${tasks.length} tasks (${n((t) => t.status === 'done')} already done, ${n((t) => t.tests === 'red-ok')} red-ok, ${n((t) => t.kind === 'manual')} manual).`);
+  say.dim('red-ok/manual are guesses from the text — fix any with `pil mark ID STATE`.');
+}
+
+// ── list ────────────────────────────────────────────────────────────
+// Every work folder, with its progress. "*" = the one other commands use.
+export function list() {
+  const works = listWorks();
+  if (!works.length) return say.dim('No work in pil/ yet. Start one: pil plan FILE, or pil spec "<idea>"');
+  for (const name of works) {
+    const p = loadPlan(`${STATE}/${name}/plan.json`);
+    const done = p ? p.tasks.filter((t) => t.status === 'done').length : 0;
+    const state = !p ? 'no plan yet' : done === p.tasks.length ? `done (${done})` : `${done}/${p.tasks.length} done`;
+    console.log(`${name === WORK ? '*' : ' '} ${name.padEnd(40)} ${state}`);
+  }
+  say.dim('* = used by run/status/mark/plan. Pick another with --work NUM.');
 }
 
 // ── status ──────────────────────────────────────────────────────────
 export function status() {
   const plan = readPlan();
+  say.dim(`work: ${WORK_DIR}/  (all: pil list)`);
   console.log(renderPlan(plan));
   for (const t of openTasks(plan).filter((x) => x.lastFailure)) {
     say.fail(`${t.id} last failure:`);
@@ -122,10 +161,10 @@ export function status() {
 export function mark() {
   const [id, state] = ARGS;
   const STATES = ['done', 'open', ...KINDS, ...TESTS];
-  if (!id || !STATES.includes(state)) die(`Usage: pi-loop mark ID ${STATES.join('|')}`);
+  if (!id || !STATES.includes(state)) die(`Usage: pil mark ID ${STATES.join('|')}`);
   const plan = readPlan();
   const task = findTask(plan, id);
-  if (!task) die(`No task ${id}. See: pi-loop status`);
+  if (!task) die(`No task ${id}. See: pil status`);
 
   if (state === 'done') markDone(plan, task);
   else {

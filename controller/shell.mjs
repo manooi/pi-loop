@@ -11,10 +11,13 @@ export function git(...args) {
   return r.stdout.trimEnd();
 }
 
-// Uncommitted changes, as `git status --porcelain` lines (.pi-loop/ is ignored).
+// Uncommitted changes, as `git status --porcelain` lines (logs are git-ignored).
 export function dirtyFiles() {
   return git('status', '--porcelain').split('\n').filter(Boolean);
 }
+
+// The path in a `git status --porcelain` line: "XY path", or "XY old -> new" for a rename.
+export const statusPath = (line) => line.slice(3).split(' -> ').at(-1).replace(/^"(.*)"$/, '$1');
 
 // True if the repo has at least one commit.
 export function hasCommits() {

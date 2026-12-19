@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 // pi-loop — drive the pi agent to build a project one task per loop.
-// Run it from inside your project (any git repo); state lives in .pi-loop/.
+// Run it from inside your project (any git repo). Each spec + plan gets a folder
+// pil/NNN-name/, committed with the project; logs in it are git-ignored.
 //
-//   pi-loop import plans/feature.md     # or: pi-loop spec "<idea>" && pi-loop plan
-//   pi-loop                             # build, one task per loop (resumes)
-//   pi-loop status
+//   pil plan plans/feature.md       # or: pil spec "<idea>" && pil plan
+//   pil                             # build, one task per loop (resumes)
+//   pil status
 //
-// Options: pi-loop --help. Helpers live in controller/. Only Node built-ins.
+// Options: pil --help. Helpers live in controller/. Only Node built-ins.
 
 import { COMMAND, ensureState } from './controller/config.mjs';
 import { run } from './controller/run.mjs';
-import { importFile, initConfig, mark, plan, spec, status } from './controller/commands.mjs';
+import { initConfig, list, mark, plan, spec, status } from './controller/commands.mjs';
 
 ensureState();
-await { run, spec, plan, import: importFile, status, mark, 'init-config': initConfig }[COMMAND]();
+await { run, spec, plan, list, status, mark, 'init-config': initConfig }[COMMAND]();
