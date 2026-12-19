@@ -70,7 +70,7 @@ Per-project defaults go in `pil/config.json`, which every work folder shares. `p
 | Command | Does |
 |---|---|
 | `pil` / `pil run` | Build the open tasks. Resumes where it stopped, including the last failure's feedback and the orchestrator's session. |
-| `pil spec "<idea>"` | New work folder. Interactive pi (read tools + write) asks questions and writes its `spec.md`. `--print`: no questions. Like `pil plan`, it can write only inside its work folder (see below). Without an idea, pi improves the current folder's spec. |
+| `pil spec "<idea>"` | New work folder. Interactive pi (read tools + write) asks questions and writes its `spec.md`. `--print`: no questions. Like `pil plan`, it can write only its own file (see below). Without an idea, pi improves the current folder's spec. |
 | `pil plan FILE` | New work folder from your markdown file: the file moves in as `spec.md` (`git mv` if git tracks it; copied if it's outside the repo). Its text is the spec, each `- [ ]` box is a task, and boxes get ticked as tasks pass. Given a work folder's own `spec.md` with `--replace`, it plans that folder again. |
 | `pil plan` | No file: interactive pi plans the current folder's `spec.md` with you. It shows the gate and tasks; you say what to change ("split T3", "T5 is manual", "drop the docs task"); exit pi to save. Run it again any time to refine: it starts from the current plan, and tasks it keeps stay done. `--replace` starts from an empty plan. `--print`: one read-only run, no questions (needs `--replace` if there's a plan). |
 | `pil plan adjust` | Change the current plan with pi when you need to step in: add a task between two others, move one up, split, reword, make one manual, drop. It's `pil plan` that refuses to start without a plan. When the loop is stuck, pi sees the failing tasks' last failure and `progress.md`, and suggests how to get past it. Rewording a task clears its old failure, so the next worker starts clean. The loop's stop messages point here. |
@@ -79,7 +79,7 @@ Per-project defaults go in `pil/config.json`, which every work folder shares. `p
 | `pil mark ID STATE` | Fix a task: `done`, `open`, `manual`, `code`, `red-ok`, `green`. |
 | `pil init-config` | Write `pil/config.json` with every run option. Flags passed with it are saved; existing values are kept. |
 
-`pil spec` and `pil plan` only write the spec and plan; they never build. pi can't limit its write tool to a path, so pil loads `extensions/write-guard.ts` (`pi -e`): writes outside the work folder and shell commands are blocked, and the model is told to plan instead. MCP tools are off. Afterwards pil still warns if anything outside `pil/` changed.
+`pil spec` and `pil plan` only write the spec and plan; they never build. pi can't limit its write tool to a path, so pil loads `extensions/write-guard.ts` (`pi -e`): each may write one file (the spec writer `spec.md`, the planner its draft in `logs/`; pil writes `plan.json` and `plan.md` from the draft when you exit pi). Other writes and shell commands are blocked, and the model is told to stick to its file. MCP tools are off. Afterwards pil still warns if anything outside `pil/` changed.
 
 ### Run options
 
