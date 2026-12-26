@@ -1,7 +1,7 @@
 // Independent review: a second pi run, read-only tools only, judges the task's diff.
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { LOG_DIR, PLAN_FILE, PLAN_MD, READ_ONLY_PI_ARGS, REVIEW_MODEL } from './config.mjs';
+import { LOG_DIR, PLAN_FILE, PLAN_MD, READ_ONLY_PI_ARGS, REVIEW_MODEL, liveFile } from './config.mjs';
 import { git, runPi } from './shell.mjs';
 import { fillPrompt, taskSection } from './prompt.mjs';
 import { say } from './say.mjs';
@@ -58,7 +58,11 @@ export async function review({ n, plan, task, newGate = null }) {
 
   const logFile = `${LOG_DIR}/iter-${n}.review.log`;
   say.dim(`review log: ${logFile}`);
-  const code = await runPi(prompt, logFile, { model: REVIEW_MODEL, extra: [...READ_ONLY_PI_ARGS, `@${attached}`] });
+  const code = await runPi(prompt, logFile, {
+    model: REVIEW_MODEL,
+    extra: [...READ_ONLY_PI_ARGS, `@${attached}`],
+    live: { file: liveFile('reviewer'), title: `loop ${n} · ${task.id} · reviewer` },
+  });
 
   undoReviewerEdits();
 

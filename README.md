@@ -86,6 +86,7 @@ Per-project defaults go in `pil/config.json`, which every work folder shares. `p
 
 ```bash
 pil -w 2                                 # work on pil/002-*/ instead of the default
+pil --tmux                               # watch the agents work, a tmux pane each (see below)
 pil --step                               # pause after each loop: inspect, then Enter
 pil --dry-run                            # print the next prompt, don't call pi
 pil --model sonnet --review-model gpt-5       # coder and reviewer models (any `pi --model` pattern)
@@ -129,13 +130,38 @@ These are guesses from the text, so check the summary `plan FILE` prints and fix
 ## What one loop does
 
 1. **Pick**: the first open task, or the orchestrator's choice. The loop stops at a manual task.
-2. **Run**: `pi -p --session-id w001-l07-<time>` with `prompts/worker.md`, the task, and on a retry why the last attempt failed. Each worker gets its own pi session, so you can open it afterwards (the id is printed under the loop's banner). The first retry after **failed tests** continues that session instead, with only the test output: the worker remembers what it read and tried, which suits small fixes. A reviewer rejection, any later retry, and a restarted run get a fresh worker (a fresh look beats patching a wrong approach). `--no-resume-retries` always starts fresh.
+2. **Run**: `pi -p --mode json --session-id w001-l07-<time>` with `prompts/worker.md`, the task, and on a retry why the last attempt failed. Each worker gets its own pi session, so you can open it afterwards (the id is printed under the loop's banner). The first retry after **failed tests** continues that session instead, with only the test output: the worker remembers what it read and tried, which suits small fixes. A reviewer rejection, any later retry, and a restarted run get a fresh worker (a fresh look beats patching a wrong approach). `--no-resume-retries` always starts fresh.
 3. **Verify**: something outside `pil/` changed, and the test command passes (skipped for red-ok tasks and `"gate": "none"`). With no gate yet, the worker's `GATE:` line is the command; no line → FAIL.
 4. **Review**: a second pi run with read-only tools (`--tools read,grep,find,ls --no-mcp`) reads the task's whole diff with `prompts/reviewer.md`. It answers `VERDICT: APPROVE`, or `VERDICT: CHANGES` plus issues. Any edits it makes are thrown away.
 5. **Commit**: `NNN loop NN: Tx PASS|FAIL (reason)` (work folder number, then the loop number within it). The commit includes the folder's updated plan and notes. On PASS the task is done, and its box in `spec.md` (from `plan FILE`) is ticked in the same commit. On FAIL the reason is saved for the next attempt, even across restarts.
 6. **Log**: a row in the folder's `summary.tsv`.
 
 It stops when all tasks are done, at a manual task, when the same task fails `--max-retries` times (the last failure is printed), or when `--max-iters` is reached. If pil itself fails during a loop (a git error, a bug), it stops with a short message, keeps the worker's changes in a commit (`loop NN: T3 ERROR`), and writes the details to `logs/iter-NN.error.log`. That's not counted as the task failing: run `pil` again to retry. Other crashes go to `logs/crash-*.log`. It won't start with uncommitted changes outside `pil/` (it allows the `.gitignore` lines it adds).
+
+## Watch the agents (`--tmux`)
+
+Every agent pil runs (orchestrator, worker, reviewer) shows what it does while it works: its text and thinking as they stream, one `▸ tool args` line per tool call, `↳ agent: tool` lines for a worker's subagents (pi-subagents), retries and compaction. pil runs pi in JSON mode (`--mode json`) and renders its events; the agent's final answer still goes to its `iter-NN.log`. Without tmux it all prints in the one terminal.
+
+`pil --tmux` (or `"tmux": true` in `pil/config.json`) gives each agent its own pane instead:
+
+```
+┌ pil loop ──────────┬ orchestrator ───────────────────┐
+│ ━━ LOOP 07 ━━ T3 … │ DECISION: {"action":"work",…}   │
+│ worker: done, 14   ├ worker ─────────────────────────┤
+│   tool calls, 92s  │ ▸ bash npm test                 │
+│ ✔ LOOP 07 T3 PASS  │ ▸ subagent scout: map the API   │
+│                    │   ↳ scout: grep {"pattern":…}   │
+│                    ├ reviewer ───────────────────────┤
+│                    │ VERDICT: APPROVE                │
+└────────────────────┴─────────────────────────────────┘
+```
+
+- Outside tmux, pil starts a tmux server of its own (so the loop keeps this shell's environment: PATH, API keys) and attaches. Detach with your prefix + `d`; the loop keeps going. Back to it: `tmux -L pil-<project>-<NNN> attach` (pil prints the line).
+- Inside tmux, pil splits the current window and stays in your pane. Panes left from an earlier run in that window are replaced.
+- The orchestrator pane shows only with `--orchestrator`, the reviewer pane only with review on. The mouse scrolls a pane (in pil's own server).
+- When pil ends, its window stays until you press Enter in the loop pane. Ctrl-C there stops the loop.
+
+The panes only show files: each agent's run is appended to `logs/live-<role>.log` (emptied when `pil` starts). Without tmux, follow one from another terminal: `tail -f pil/001-*/logs/live-worker.log`.
 
 ## Orchestrator mode (`--orchestrator`)
 
@@ -177,7 +203,8 @@ Worker sessions are saved by pi for the user pil runs as (`~/.pi/agent/sessions/
 git log --oneline                       # one commit per loop
 git show <hash>                         # full diff of one loop
 cd pil/001-csv-export
-cat logs/iter-03.log                    # agent output for loop 03
+cat logs/iter-03.log                    # the worker's final answer for loop 03
+less -R logs/live-worker.log            # what each worker did this run, as it streamed
 pi --session w001-l03-20261219T101500  # the whole worker session: every read, command, edit
 cat logs/iter-03.test.log               # test output
 cat logs/iter-03.review.log             # reviewer verdict
@@ -193,7 +220,7 @@ In this repo:
 | File | Role |
 |---|---|
 | `loop.mjs` | Entry point: picks the command (Node, no dependencies) |
-| `controller/` | `run` loop, the other commands, plan (+ tests), config, git/pi/tests, review, orchestrator |
+| `controller/` | `run` loop, the other commands, plan (+ tests), config, git/pi/tests, review, orchestrator, live view of pi's events, tmux panes |
 | `prompts/` | Worker, reviewer, orchestrator, spec-writer and planner instructions. A project can override one in `pil/prompts/<name>` |
 | `examples/todo-api/plan.md` | Example spec + checklist (see below) |
 | `plan/` | Plans for changes to pi-loop itself, one file each |

@@ -53,6 +53,8 @@ Run options:
   --compact-ext PATH   load pi-compact-pct from a file  (only if the pi-extensions package isn't installed)
   --orch-max-calls N   fresh orchestrator session after N calls (default: never)
   --allow-dirty        start even with uncommitted changes (they go into the first loop's commit)
+  --tmux               watch the agents work: a tmux window with a pane each for the
+                       loop, the orchestrator, the worker (and its subagents), the reviewer
   --step               pause after every loop
   --dry-run            print the next prompt, don't run pi
   -h, --help           show this help
@@ -79,6 +81,7 @@ const OPTIONS = {
   'orch-max-calls': { type: 'string' },
   'allow-dirty':  { type: 'boolean' },
   step:           { type: 'boolean' },
+  tmux:           { type: 'boolean' },   // --no-tmux turns it off
   'dry-run':      { type: 'boolean' },
   print:          { type: 'boolean' },   // spec
   replace:        { type: 'boolean' },   // plan
@@ -88,7 +91,7 @@ const OPTIONS = {
 const DEFAULTS = {
   'max-iters': 12, 'max-retries': 2, model: '', review: true, 'resume-retries': true,
   orchestrator: false,
-  'allow-dirty': false, step: false, 'dry-run': false,
+  'allow-dirty': false, step: false, 'dry-run': false, tmux: false,
 };
 const COMMANDS = ['run', 'spec', 'plan', 'list', 'status', 'mark', 'orch', 'init-config'];
 
@@ -128,6 +131,11 @@ const OLD_STATE          = '.pi-loop';   // where an older version kept everythi
 // into the current one; setWork() moves them (ES module exports are live).
 export let WORK = null;   // folder name, e.g. "003-csv-export"
 export let WORK_DIR, LOG_DIR, SUMMARY, PLAN_FILE, PLAN_MD, SPEC_FILE, PROGRESS, STATE_FILE;
+// What each agent of the loop is doing, as it does it: one file per role, rendered
+// from pi's events and appended run after run (`pil` empties them when it starts).
+// `pil --tmux` shows each in a pane; without tmux, `tail -f` one.
+export const LIVE_ROLES = ['orchestrator', 'worker', 'reviewer'];
+export const liveFile = (role) => `${LOG_DIR}/live-${role}.log`;
 export function setWork(name) {
   WORK = name;
   WORK_DIR = `${STATE}/${name}`;
@@ -256,6 +264,7 @@ const CONFIG = [
   ['resume-retries',   'resume-retries',           'First retry after failed tests continues the worker\'s pi session (it remembers what it did); false = always a fresh worker.'],
   ['allow-dirty',      'allow-dirty',              'Start even with uncommitted changes (they go into the first loop\'s commit).'],
   ['step',             'step',                     'Pause after every loop.'],
+  ['tmux',             'tmux',                     'Run in tmux with a pane per agent (orchestrator, worker and its subagents, reviewer) to watch them work.'],
   ['dry-run',          'dry-run',                  'Print the next prompt and stop; don\'t run pi.'],
   ['review',           'review.enabled',           'Run the read-only reviewer after the tests pass.'],
   ['review-model',     'review.model',             'pi model for the reviewer (null = same as model).'],
@@ -338,6 +347,7 @@ export const ORCH_MODEL   = opt('orch-model') ?? MODEL;
 export const ALLOW_DIRTY  = opt('allow-dirty');
 export const RESUME_RETRIES = opt('resume-retries');
 export const STEP         = opt('step');
+export const TMUX         = opt('tmux');
 export const DRY_RUN      = opt('dry-run');
 export const PRINT        = flags.print ?? false;
 export const REPLACE      = flags.replace ?? false;

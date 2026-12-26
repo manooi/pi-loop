@@ -1,7 +1,7 @@
 // One loop iteration: run pi → verify (changes + tests + review) → mark done → commit → report.
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { LOG_DIR, MODEL, REVIEW, STATE, WORK } from './config.mjs';
+import { LOG_DIR, MODEL, REVIEW, STATE, WORK, liveFile } from './config.mjs';
 import { say } from './say.mjs';
 import { gateCommand, git, runPi, runTests } from './shell.mjs';
 import { review } from './review.mjs';
@@ -79,9 +79,10 @@ function report(n, task, { status, reason }, secs, files) {
 // PASS → task done (and its box ticked in the source file, in the same commit).
 // FAIL → lastFailure saved, so even a restarted run retries with the reason.
 //   session: the worker's pi session id (new, or the last attempt's to continue it)
-export async function runIteration({ n, plan, task, prompt, agentLog, session }) {
+export async function runIteration({ n, plan, task, prompt, agentLog, session, attempt }) {
   const start = Date.now();
-  const piCode = await runPi(prompt, agentLog, { model: MODEL, session });
+  const title = `loop ${n} · ${task.id} · worker${attempt ? ` · attempt ${attempt}` : ''}`;
+  const piCode = await runPi(prompt, agentLog, { model: MODEL, session, live: { file: liveFile('worker'), title, detail: task.desc } });
   try {
     return await afterWorker({ n, plan, task, agentLog, piCode, start });
   } catch (err) {

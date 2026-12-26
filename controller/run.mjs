@@ -3,11 +3,14 @@
 // with the reason fed back; after --max-retries failures, stop for a human.
 // With --orchestrator, a long-lived agent picks each task and writes the brief.
 
-import { ALLOW_DIRTY, DRY_RUN, LOG_DIR, MAX_ITERS, MAX_RETRIES, ORCHESTRATOR, RESUME_RETRIES, STATE, STEP, WORK, WORK_DIR, gitignoreChangeIsOurs } from './config.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { ALLOW_DIRTY, CALLER_CWD, DRY_RUN, LIVE_ROLES, LOG_DIR, MAX_ITERS, MAX_RETRIES, ORCHESTRATOR, RESUME_RETRIES, REVIEW, ROOT, STATE, STEP, TMUX, WORK, WORK_DIR, die, gitignoreChangeIsOurs, liveFile } from './config.mjs';
 import { say, waitForEnter } from './say.mjs';
 import { workableTasks, openTasks } from './plan.mjs';
 import { readPlan, writePlan } from './store.mjs';
-import { dirtyFiles, git, hasCommits, statusPath } from './shell.mjs';
+import { dirtyFiles, echoAgents, git, hasCommits, statusPath } from './shell.mjs';
+import { IN_PANES, haveTmux, openSession, sessionName, splitHere } from './tmux.mjs';
 import { initSummary, pastLoopCount, printSummary } from './summary.mjs';
 import { buildPrompt, retryPrompt } from './prompt.mjs';
 import { printBanner, runIteration } from './iteration.mjs';
@@ -45,6 +48,26 @@ export async function run() {
     return;
   }
   if (!hasCommits()) git('commit', '-q', '--allow-empty', '-m', 'loop 00: start');   // something to diff against
+
+  // Each run starts the agents' live files empty (the pil in a --tmux layout is
+  // the same run: its panes already show them).
+  if (!IN_PANES && !DRY_RUN) {
+    mkdirSync(LOG_DIR, { recursive: true });
+    for (const role of LIVE_ROLES) writeFileSync(liveFile(role), '');
+  }
+  if (TMUX && !IN_PANES && !DRY_RUN) {
+    if (!haveTmux()) die('--tmux needs tmux on the PATH (macOS: brew install tmux).');
+    const roles = LIVE_ROLES.filter((r) => (r === 'orchestrator' ? ORCHESTRATOR : r === 'reviewer' ? REVIEW : true));
+    const layout = { name: sessionName(basename(ROOT), WORK), roles, fileOf: (r) => join(ROOT, liveFile(r)), cwd: ROOT };
+    if (!process.env.TMUX) {
+      // pil runs again inside tmux, from the folder it was started in.
+      openSession({ ...layout, cwd: CALLER_CWD, node: process.execPath, script: process.argv[1], args: process.argv.slice(2), log: say.dim });
+      return;
+    }
+    splitHere(layout);
+    echoAgents(false);
+    say.dim(`agents: in the panes on the right (${roles.join(', ')})`);
+  }
 
   say.dim(`work: ${WORK_DIR}/`);
   say.dim(plan.gate ? `test gate: ${plan.gate}` : 'test gate: not known yet; the next worker finds it, the reviewer checks it');
@@ -107,7 +130,7 @@ export async function run() {
 
     if (DRY_RUN) { console.log(`----- prompt -----\n${prompt}\n------------------`); break; }
 
-    const result = await runIteration({ n, plan, task, prompt, agentLog, session });
+    const result = await runIteration({ n, plan, task, prompt, agentLog, session, attempt: `${retries + 1}/${MAX_RETRIES}` });
     if (result.status === 'ERROR') { process.exitCode = 1; break; }   // pil's own failure: it printed what to do
     feedback = result.feedback;
     last = { session, kind: result.kind };

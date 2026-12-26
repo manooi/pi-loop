@@ -3,7 +3,7 @@
 // The script still owns checks, commits and limits — this only advises.
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { LOG_DIR, ORCH_COMPACT_ARGS, ORCH_MAX_CALLS, ORCH_MODEL, ORCH_SESSION, READ_ONLY_PI_ARGS, saveOrchSession } from './config.mjs';
+import { LOG_DIR, ORCH_COMPACT_ARGS, ORCH_MAX_CALLS, ORCH_MODEL, ORCH_SESSION, READ_ONLY_PI_ARGS, liveFile, saveOrchSession } from './config.mjs';
 import { splitTask, workableTasks } from './plan.mjs';
 import { writePlan } from './store.mjs';
 import { fillPrompt } from './prompt.mjs';
@@ -75,6 +75,7 @@ export async function decide(plan, report) {
     model: ORCH_MODEL,
     session,
     extra: [...READ_ONLY_PI_ARGS, ...ORCH_COMPACT_ARGS],
+    live: { file: liveFile('orchestrator'), title: `orchestrator · call ${totalCalls}` },
   });
   const d = code === 0 ? parseDecision(readFileSync(logFile, 'utf8')) : null;
 
