@@ -10,18 +10,19 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
-  AGENT, ARGS, DASH_EVENTS, HOME, MAIN_ROOT, MAX_PARALLEL, MODEL, ROOT, SAY, STATE, STATUS_LINE, WORK, WORK_DIR,
+  AGENT, ARGS, DASH_EVENTS, DASH_FEATURE, HOME, MAIN_ROOT, MAX_PARALLEL, MODEL, ROOT, SAY, STATE, STATUS_LINE, WORK, WORK_DIR,
   die, features, readJson, requireWork,
 } from './config.mjs';
 import { ROLE_COMMANDS, claudeSessionExists, claudeSessionId, interactiveCommand } from './agents.mjs';
 import { featureEntry } from './commands.mjs';
-import { dashTable, eventFeed, statusLine } from './dash.mjs';
+import { attention, dashTable, eventFeed, featurePanel, statusLine } from './dash.mjs';
+import { loadPlan } from './plan.mjs';
 import { emit, notify, readEvents } from './events.mjs';
 import { isLocked } from './lock.mjs';
 import { fillPrompt } from './prompt.mjs';
 import { say } from './say.mjs';
 import {
-  PANE_FORMAT, ROLE, STAGE, STAGES, leadWindowArgs, paneCommand, parsePanes, pickQueued, projectSession, sessionOptions, stageArgs, stagePaneArgs, upSteps,
+  PANE_FORMAT, ROLE, STAGE, STAGES, leadWindowArgs, paneCommand, statusPaneArgs, parsePanes, pickQueued, projectSession, sessionOptions, stageArgs, stagePaneArgs, upSteps,
 } from './session.mjs';
 import { haveTmux, must as mustOn, shq, tmux as tmuxOn } from './tmux.mjs';
 import { pickWork, workNumber } from './work.mjs';
@@ -173,8 +174,19 @@ function openLead(f, { message = '' } = {}) {
     }
   }
   if (started) tag(pane, 'lead', `lead ${numOf(f.name)}`);
+  ensureStatusPane(window, pane, f);
   writeJson(stateFile, { leadSession: session, leadPane: pane, agent: AGENT });
   return { window, pane, started, made };
+}
+
+// The feature's status pane under its lead (pil dash --feature): made if missing,
+// started again if it ended.
+function ensureStatusPane(window, leadPane, f) {
+  const command = paneCommand({ cmd: PIL[0], args: [PIL[1], 'dash', '--feature', '-w', String(workNumber(f.name))] });
+  const status = panes(window).find((p) => p.role === 'status');
+  if (status && !status.dead) return;
+  if (status) { must(['respawn-pane', '-k', '-t', status.id, '-c', f.root, command]); return; }
+  tag(must(statusPaneArgs({ leadPane, cwd: f.root, command })), 'status', `status ${numOf(f.name)}`);
 }
 
 export function lead() {
@@ -255,22 +267,43 @@ export function startNextQueued() {
 // The feature table (every 2s), the event feed (every 1s, redrawn when it changes)
 // or, once, the status line. Plain ANSI: clear the screen, draw.
 export function dash() {
-  if (ARGS.length) die('Usage: pil dash [--events | --status-line]');
-  const entries = () => features().map(featureEntry);
-  if (STATUS_LINE) return console.log(statusLine(entries()));
-  const draw = (text) => process.stdout.write(`\x1b[H\x1b[2J${text}\n`);
+  if (ARGS.length) die('Usage: pil dash [--events | --status-line | --feature -w NUM]');
+  const entries = () => features().map((f) => ({ ...featureEntry(f), events: readEvents(f.dir) }));
+  if (DASH_FEATURE) requireWork();
+  // One feature, for its window's status pane: read from its folder.
+  const panel = () => {
+    const f = { name: WORK, root: ROOT, dir: join(ROOT, WORK_DIR), worktree: ROOT !== MAIN_ROOT };
+    const entry = featureEntry(f);
+    const events = readEvents(f.dir);
+    flag(Boolean(attention(entry, events)));
+    return featurePanel(entry, loadPlan(join(f.dir, 'plan.json'))?.tasks ?? [], events,
+      { width: process.stdout.columns || 60, rows: process.stdout.rows || 20, color: true });
+  };
+  if (STATUS_LINE) return console.log(statusLine(entries(), { tmux: true }));
+  // This pane's window waits for the person: mark it (the tab turns red, see
+  // sessionOptions), and ring the bell once when it starts waiting.
+  let flagged = null;
+  const flag = (on) => {
+    if (on === flagged || !process.env.TMUX_PANE) return;
+    tmux(['set-option', '-w', '-t', process.env.TMUX_PANE, ...(on ? ['@pil_attn', '1'] : ['-u', '@pil_attn'])]);
+    if (on && flagged !== null) process.stdout.write('\x07');
+    flagged = on;
+  };
+  // No newline after the last line: a full pane would scroll its first line away.
+  const draw = (text) => process.stdout.write(`\x1b[H\x1b[2J${text}`);
   let last = '';
   const tick = () => {
     let text;
     try {
-      text = DASH_EVENTS
+      text = DASH_FEATURE ? panel()
+        : DASH_EVENTS
         ? eventFeed(features().map((f) => readEvents(f.dir)), (process.stdout.rows || 20) - 1).join('\n') || '(no events yet)'
-        : dashTable(entries(), process.stdout.columns || 80);
+        : (() => { const all = entries(); flag(all.some((e) => attention(e, e.events))); return dashTable(all, process.stdout.columns || 80, { color: true }); })();
     } catch (err) { text = `pil dash: ${err.message}`; }
     if (text !== last) { draw(text); last = text; }
   };
   tick();
-  setInterval(tick, DASH_EVENTS ? 1000 : 2000);
+  setInterval(tick, DASH_EVENTS || DASH_FEATURE ? 1000 : 2000);
   process.stdout.on('resize', () => { last = ''; tick(); });
   return new Promise(() => {});   // until Ctrl-C or the pane closes
 }

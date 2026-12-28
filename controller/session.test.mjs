@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { leadWindowArgs, paneCommand, parsePanes, pickQueued, projectSession, sessionOptions, stageArgs, stagePaneArgs, upSteps } from './session.mjs';
+import { leadWindowArgs, paneCommand, parsePanes, pickQueued, projectSession, sessionOptions, stageArgs, stagePaneArgs, statusPaneArgs, upSteps } from './session.mjs';
 
 test('project session: pil-<project>, tmux-safe', () => {
   assert.equal(projectSession('my.app'), 'pil-my_app');
@@ -31,7 +31,9 @@ test('feature window: index = its number when free; stage pane split from the le
   assert.deepEqual(leadWindowArgs({ session: 'pil-x', number: 2, name: '002', cwd: '/w', command: 'L' }),
     ['new-window', '-d', '-t', '=pil-x:2', '-n', '002', '-c', '/w', '-P', '-F', '#{pane_id}', 'L']);
   assert.equal(leadWindowArgs({ session: 'pil-x', number: 2, name: '002', cwd: '/w', command: 'L', indexFree: false })[3], '=pil-x:');
-  assert.deepEqual(stagePaneArgs({ leadPane: '%4', cwd: '/w', command: 'S' }), ['split-window', '-h', '-d', '-t', '%4', '-l', '60%', '-c', '/w', '-P', '-F', '#{pane_id}', 'S']);
+  // -f: full height, so the lead's column (lead over its status pane) stays whole
+  assert.deepEqual(stagePaneArgs({ leadPane: '%4', cwd: '/w', command: 'S' }), ['split-window', '-h', '-f', '-d', '-t', '%4', '-l', '60%', '-c', '/w', '-P', '-F', '#{pane_id}', 'S']);
+  assert.deepEqual(statusPaneArgs({ leadPane: '%4', cwd: '/w', command: 'D' }), ['split-window', '-v', '-d', '-t', '%4', '-l', '35%', '-c', '/w', '-P', '-F', '#{pane_id}', 'D']);
   assert.deepEqual(stagePaneArgs({ leadPane: '%4', stagePane: '%5', cwd: '/w', command: 'S' }), ['respawn-pane', '-k', '-t', '%5', '-c', '/w', 'S']);
   assert.deepEqual(parsePanes('%4\t0\tlead\t\t\n%5\t1\tstage\tplan\t\n%6\t0\t\t\tpil-x-002\n'), [
     { id: '%4', dead: false, role: 'lead', stage: '', viewer: false },

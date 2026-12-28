@@ -120,6 +120,7 @@ const OPTIONS = {
   say:            { type: 'string' },    // lead
   events:         { type: 'boolean' },   // dash
   'status-line':  { type: 'boolean' },   // dash
+  feature:        { type: 'boolean' },   // dash --feature: one feature's status pane
   work:           { type: 'string', short: 'w' },   // which work folder
   help:           { type: 'boolean', short: 'h' },
 };
@@ -439,6 +440,7 @@ export const JSON_OUT     = flags.json ?? false;
 export const SAY          = flags.say ?? null;          // lead --say
 export const DASH_EVENTS  = flags.events ?? false;      // dash --events
 export const STATUS_LINE  = flags['status-line'] ?? false;   // dash --status-line
+export const DASH_FEATURE = flags.feature ?? false;          // dash --feature (with -w N)
 
 if (PICKED.name) setWork(PICKED.name);   // picked above, before ROOT
 

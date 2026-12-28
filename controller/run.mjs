@@ -156,6 +156,7 @@ export async function run() {
     printBanner({ n, task, attempt: retries + 1, maxAttempts: MAX_RETRIES, agentLog, session, resumed });
 
     if (DRY_RUN) { console.log(`----- prompt -----\n${prompt}\n------------------`); break; }   // dry run: no events
+    emit('loop_start', { n: iter, task: task.id, attempt: `${retries + 1}/${MAX_RETRIES}` });   // the status pane's "now"
 
     const result = await runIteration({ n, plan, task, prompt, agentLog, session, attempt: `${retries + 1}/${MAX_RETRIES}` });
     if (result.status === 'ERROR') { process.exitCode = 1; stopped('error', `pil failed after the worker ran on ${task.id}`); break; }   // pil's own failure: it printed what to do

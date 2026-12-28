@@ -228,21 +228,31 @@ Files stay the truth (spec, plan, `logs/events.jsonl`); tmux only shows them and
  window 0: director
 ┌ director ─────────────────────────────────┬ features ─────────────────────────────┐
 │ > 002 passed T4, its tests are green.     │  #   feature          stage   tasks   │
-│   003 stopped at T2, a manual task.       │  001 mcp-settings     done    4/4  ✔  │
-│   Merge 001 into main now? [y/n]          │  002 csv-export       build   4/6  ▶  │
-│ you> yes, and start one for search        │  003 pdf-fill         stopped 1/5  ⏸  │
+│   003 stopped at T2, a manual task.       │  001 mcp-settings  done  4/4 ✔ ← you: merge?│
+│   Merge 001 into main now? [y/n]          │  002 csv-export    build 4/6 ▶ loop 07…  │
+│ you> yes, and start one for search        │  003 pdf-fill   stopped 1/5 ⏸ ← you: st… │
+│                                           │  2 waiting for you                     │
 │                                           ├ events ───────────────────────────────┤
 │                                           │ 10:42 002 loop 07 T4 PASS 41s         │
 │                                           │ 10:40 003 stop: T2 manual             │
 └───────────────────────────────────────────┴───────────────────────────────────────┘
- [0 director] [1 001] [2 002] [3 003]                           001✔ 002▶4/6 003⏸
+ [1:director ⚑] [2:001 ⚑] [3:002] [4:003 ⚑]       [001✔ merge?] 002▶4/6 [003⏸ stopped: manual]
+   (⚑ tabs and [..] items are red: they wait for you)
 
  window 002
 ┌ lead 002 ──────────────────┬ pil loop ──────────┬ orchestrator ─────────────┐
 │ > Loop 07: T4 passed.      │ ━━ LOOP 07 ━━ T4   │ DECISION: work T5         │
 │   T5 is next.              │ ✔ T4 PASS 41s      ├ worker ───────────────────┤
 │ you> skip the docs task    │ ━━ LOOP 08 ━━ T5   │ ▸ Edit src/export.ts      │
-│ > Opening plan adjust.     │                    ├ reviewer ─────────────────┤
+├ status 002 ────────────────┤                    │                           │
+│ 002 csv-export ▶ build 4/6 │                    │                           │
+│ now: loop 08 · T5 · 1m20s  │                    ├ reviewer ─────────────────┤
+│ gate npm test · $0.31      │                    │                           │
+│ ─ tasks                    │                    │                           │
+│ ✔ T4 export button         │                    │                           │
+│ ▶ T5 csv escaping          │                    │                           │
+│ ─ events                   │                    │                           │
+│ 10:42 loop 07 T4 PASS 41s  │                    │                           │
 └────────────────────────────┴────────────────────┴───────────────────────────┘
 ```
 
@@ -256,7 +266,9 @@ pil pane run -w 2          # start a stage in its pane (what the lead runs, from
 - **The session**: `pil-<project>` on pil's own tmux server (`tmux -L pil-<project>`), so the panes get the environment of the shell that ran `pil up` (PATH, API keys). The first window, `director`: the director agent on the left, `pil dash` (the feature table, redrawn every 2s) right top, `pil dash --events` (every feature's events, newest last, followed live) below it. The status bar runs `pil dash --status-line` every 5s: `✎` needs you (spec, plan, ready to build), `▶` building (tasks done/total), `⏸` stopped, `✔` done, `·` queued. Each feature gets a window named by its number (at that index when it is free).
 - **Attaching**: outside tmux, `pil up` attaches (detach with prefix + `d`; everything keeps running; `pil up` again to come back). Inside pil's own session it switches to the window. Inside another tmux it doesn't nest one: it makes the session and prints `tmux -L pil-<project> attach` to run from a terminal outside tmux. `PIL_NO_ATTACH=1` makes the session without attaching (scripts, tests).
 - **`pil lead N`** opens window N with the feature's lead (cwd: its worktree) on the left, or shows it. The lead's session is saved in the feature's `state.json` (`leadSession`, and its pane as `leadPane`), so reopening resumes it; a new session starts with "Start." (it looks at the feature and asks what to build if there's no spec yet). A lead or director that exited is started again (resumed) by `pil lead N` / `pil up`. `pil lead N --say "<text>"` (the director uses it) writes a `say` event and types `[director] <text>` into the lead's pane.
-- **`pil pane <stage> [args]`** (from a lead, in its worktree; or with `-w N`) runs `pil <stage> -w N [args]` in the stage pane right of the lead: `pil pane spec "<idea>"`, `pil pane plan`, `pil pane plan adjust`, `pil pane run`. One stage at a time: a finished stage pane is replaced, an open one makes it refuse. `run` gets `--tmux`, so the agents' panes split from the run pane (the lead stays as it is). spec and plan take the focus: you answer them in that pane.
+- **The status pane** under each lead (`pil dash --feature -w N`, redrawn every second) shows what the feature is doing now: the loop, task and attempt being built and for how long, or the stage open in its pane, or why it stopped. Below that: the gate, loops run and passed, cost so far, each task (`✔` done, `▶` being built, `✘` failed last time, `✋` manual, `·` open) and the last events. The loop writes a `loop_start` event for it (not typed into any pane).
+- **What needs you** stands out: a feature that waits for you shows `⚠ YOU: …` in red at the top of its status pane, a red tab with `⚑` (its window, and the director's while any feature waits), a red item in the status bar (`003⏸ stopped: manual`) and `← you: …` on its row in the feature table, with "N waiting for you" under it. The tab also rings the bell once when a feature starts waiting. Waiting means: no spec yet (tell the lead what to build), the spec writer or planner is open and asks you things, a spec without a plan, a plan not yet built, a stopped build, or all done (merge it). A building or queued feature never waits for you.
+- **`pil pane <stage> [args]`** (from a lead, in its worktree; or with `-w N`) runs `pil <stage> -w N [args]` in the stage pane right of the lead: `pil pane spec "<idea>"`, `pil pane plan`, `pil pane plan adjust`, `pil pane run`. One stage at a time: a finished stage pane is replaced, an open one makes it refuse. It takes the window's full height, right of the lead's column (lead and status). `run` gets `--tmux`, so the agents' panes split from the run pane (the lead stays as it is). spec and plan take the focus: you answer them in that pane.
 - **Events in the panes**: the stage's events are typed into the lead's pane (`[pil 002] loop 07 T4 PASS 41s`), and the lead says what happened and what's next. The director gets only `stage_end`, `stop`, `plan_saved` and `spec_saved`. (`PIL_NOTIFY_PANES` = the lead's pane, every event; `PIL_NOTIFY_DIRECTOR` = the director's pane, those four; `PIL_TMUX_SOCKET` = the server.)
 - **The build queue**: at most `--max-parallel` features (default 2, `"max-parallel"` in `pil/config.json`) build at once. `pil pane run` at the limit writes a `queued` event and says so. When a build ends, the feature queued longest starts in its own window.
 - **What the agents may do**: read, and run a few `pil` commands. A lead: `pil pane`, `pil status`. The director: `pil list`, `pil status`, `pil new`, `pil lead`, `pil merge`, `pil pane`. It asks before it merges or starts a build; merging stays `pil merge N`, which never pushes. On pi (`--agent pi`, the default): `--tools read,grep,find,ls,bash --no-mcp -e extensions/command-guard.ts` with `PIL_ALLOWED_COMMANDS`: the guard blocks write and edit, and any shell command that doesn't start with an allowed prefix or chains or redirects (`;`, `&`, `|`, backticks, `$(`, `>`, `<`, line breaks, even in quotes). On Claude (`--agent claude`): `--tools Read,Grep,Glob,Bash --allowedTools "Bash(pil pane:*)" ... --strict-mcp-config`; another shell command asks you first. Their prompts: `prompts/director.md`, `prompts/lead.md` (a project can override them in `pil/prompts/`).

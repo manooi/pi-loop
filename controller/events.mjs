@@ -1,7 +1,7 @@
 // What happened in a work folder, one JSON line each: logs/events.jsonl.
 //   { "t": ISO time, "work": "NNN-slug", "type": ..., ...data }
 // Types: stage_start { stage }, stage_end { stage, code }, spec_saved { path },
-// plan_saved { tasks, open, gate }, loop { n, task, status, reason, secs, cost },
+// plan_saved { tasks, open, gate }, loop_start { n, task, attempt }, loop { n, task, status, reason, secs, cost },
 // stop { kind: done|manual|retries|max-iters|orchestrator|error|dirty|interrupted, why },
 // queued {}, say { from, text }.
 // With PIL_NOTIFY_PANES (tmux pane ids, comma-separated) each event is also typed
@@ -32,10 +32,13 @@ export function emit(type, data = {}, to = target) {
 }
 
 export const DIRECTOR_TYPES = ['stage_end', 'stop', 'plan_saved', 'spec_saved'];
+// Only for the files and the status pane: typed into no one (a lead would answer every loop twice).
+export const QUIET_TYPES = ['loop_start'];
 const paneList = (v) => (v ?? '').split(',').map((p) => p.trim()).filter(Boolean);
 
 // The panes an event is typed into: PIL_NOTIFY_PANES all, PIL_NOTIFY_DIRECTOR only DIRECTOR_TYPES.
 export function notifyTargets(event, env = process.env) {
+  if (QUIET_TYPES.includes(event.type)) return [];
   const panes = paneList(env.PIL_NOTIFY_PANES);
   if (DIRECTOR_TYPES.includes(event.type)) panes.push(...paneList(env.PIL_NOTIFY_DIRECTOR));
   return [...new Set(panes)];
@@ -79,6 +82,7 @@ export function summary(e) {
     case 'stage_end': return `${head} ${e.stage} ended${e.code ? ` (exit ${e.code})` : ''}`;
     case 'spec_saved': return `${head} spec saved: ${e.path}`;
     case 'plan_saved': return `${head} plan saved: ${e.tasks} tasks, ${e.open} open, gate: ${e.gate ?? 'not known yet'}`;
+    case 'loop_start': return `${head} loop ${String(e.n).padStart(2, '0')} ${e.task} started${e.attempt ? ` (attempt ${e.attempt})` : ''}`;
     case 'loop': {
       const n = String(e.n).padStart(2, '0');
       const cost = e.cost != null ? ` $${Number(e.cost).toFixed(2)}` : '';

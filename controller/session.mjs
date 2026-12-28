@@ -33,6 +33,10 @@ export function upSteps({ session, cwd, cols = 200, rows = 50, director, dash, e
 
 // Options of the session's server (pil's own). remain-on-exit: an agent or a stage
 // that ends leaves its pane (and its last output) until pil replaces it.
+// tmux format: red tab with ⚑ when @pil_attn is set, else the usual "1:name*".
+// Commas inside #{?...} are escaped as #,.
+export const ATTN_FORMAT = '#{?@pil_attn,#[fg=white#,bg=red#,bold] #I:#W ⚑ #[default],#I:#W#{?window_flags,#{window_flags}, }}';
+
 export function sessionOptions(session, statusCommand) {
   return [
     ['set-option', '-t', session, 'mouse', 'on'],
@@ -42,6 +46,10 @@ export function sessionOptions(session, statusCommand) {
     ['set-option', '-g', '-w', 'remain-on-exit', 'on'],
     ['set-option', '-g', '-w', 'pane-border-status', 'top'],
     ['set-option', '-g', '-w', 'pane-border-format', ' #{pane_title} '],
+    // A window that waits for the person (@pil_attn, set by its status pane or the
+    // director's table) shows red in the tab list, with a ⚑. -g: pil's own server.
+    ['set-option', '-g', '-w', 'window-status-format', ATTN_FORMAT],
+    ['set-option', '-g', '-w', 'window-status-current-format', ATTN_FORMAT],
   ];
 }
 
@@ -51,10 +59,14 @@ export function leadWindowArgs({ session, number, name, cwd, command, indexFree 
 }
 
 // The stage pane right of the lead (60%), or the finished one given, run again in place.
+// -f: the full height of the window, so the lead's column (lead + status) stays whole.
 export function stagePaneArgs({ leadPane, stagePane = null, cwd, command }) {
   if (stagePane) return ['respawn-pane', '-k', '-t', stagePane, '-c', cwd, command];
-  return ['split-window', '-h', '-d', '-t', leadPane, '-l', '60%', '-c', cwd, '-P', '-F', '#{pane_id}', command];
+  return ['split-window', '-h', '-f', '-d', '-t', leadPane, '-l', '60%', '-c', cwd, '-P', '-F', '#{pane_id}', command];
 }
+
+// The feature's status pane, under its lead (35% of the lead's column).
+export const statusPaneArgs = ({ leadPane, cwd, command }) => ['split-window', '-v', '-d', '-t', leadPane, '-l', '35%', '-c', cwd, '-P', '-F', '#{pane_id}', command];
 
 // Panes as `list-panes -F PANE_FORMAT` prints them → [{ id, dead, role, stage, viewer }].
 export const PANE_FORMAT = `#{pane_id}\t#{pane_dead}\t#{${ROLE}}\t#{${STAGE}}\t#{@pil_viewer}`;
