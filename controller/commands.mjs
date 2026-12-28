@@ -463,6 +463,13 @@ function earliestBase(bases) {
 // → { ok } or { ok: false, error }.
 async function shipFeature({ root, name, dir, base, plan = loadPlan(join(dir, 'plan.json')) }) {
   if (!plan) return { ok: false, error: `no plan in ${dir}` };
+  // Open tasks: their failed attempts are on the branch, and would ship inside the
+  // last task's commit. Finish them, or take them out of the plan, first.
+  const open = openTasks(plan);
+  if (open.length) {
+    return { ok: false, error: `${open.length} task${open.length > 1 ? 's are' : ' is'} still open (${open.map((t) => `${t.id}${t.kind === 'manual' ? ' manual' : ''}`).join(', ')}). `
+      + `Finish ${open.length > 1 ? 'them' : 'it'} (pil -w ${workNumber(name)}; pil mark ID done for manual ones) or drop ${open.length > 1 ? 'them' : 'it'} (pil -w ${workNumber(name)} plan adjust), then ship.` };
+  }
   if (DOCS) {
     const docs = await writeDocs({ root, work: name, dir, plan });   // Part 2: commits the docs on the branch
     if (docs.files.length) say.ok(`docs: ${docs.files.join(', ')}`);
