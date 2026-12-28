@@ -5,7 +5,9 @@
 // stop { kind: done|manual|retries|max-iters|orchestrator|error|dirty|interrupted, why },
 // queued {}, say { from, text }.
 // With PIL_NOTIFY_PANES (tmux pane ids, comma-separated) each event is also typed
-// into those panes as one line (summary). Writing events never fails pil: errors
+// into those panes as one line (summary). PIL_NOTIFY_DIRECTOR panes get only the
+// events a director acts on (DIRECTOR_TYPES): the lead hears every loop, the
+// director only that a stage ended or something was saved. Writing events never fails pil: errors
 // are ignored. No pil imports: config.mjs points emit() at the current folder.
 
 import { spawnSync } from 'node:child_process';
@@ -25,9 +27,18 @@ export function emit(type, data = {}, to = target) {
     mkdirSync(join(to.workDir, 'logs'), { recursive: true });
     appendFileSync(eventsFile(to.workDir), JSON.stringify(event) + '\n');
   } catch { /* events are a view: never stop pil for them */ }
-  const panes = (process.env.PIL_NOTIFY_PANES ?? '').split(',').map((p) => p.trim()).filter(Boolean);
-  for (const pane of panes) notify(pane, summary(event));
+  for (const pane of notifyTargets(event)) notify(pane, summary(event));
   return event;
+}
+
+export const DIRECTOR_TYPES = ['stage_end', 'stop', 'plan_saved', 'spec_saved'];
+const paneList = (v) => (v ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+
+// The panes an event is typed into: PIL_NOTIFY_PANES all, PIL_NOTIFY_DIRECTOR only DIRECTOR_TYPES.
+export function notifyTargets(event, env = process.env) {
+  const panes = paneList(env.PIL_NOTIFY_PANES);
+  if (DIRECTOR_TYPES.includes(event.type)) panes.push(...paneList(env.PIL_NOTIFY_DIRECTOR));
+  return [...new Set(panes)];
 }
 
 // Type text into a tmux pane, then Enter. PIL_TMUX_SOCKET picks the server. Errors ignored.

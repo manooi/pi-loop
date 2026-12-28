@@ -41,10 +41,10 @@ export function viewerSteps(roles, fileOf, cwd) {
   return steps;
 }
 
-function tmux(args, socket) {
+export function tmux(args, socket) {
   return spawnSync('tmux', [...(socket ? ['-L', socket] : []), ...args], { encoding: 'utf8' });
 }
-function must(args, socket) {
+export function must(args, socket) {
   const r = tmux(args, socket);
   if (r.status !== 0) throw new Error(`tmux ${args.join(' ')} failed: ${r.error?.message ?? r.stderr.trim()}`);
   return r.stdout.trim();

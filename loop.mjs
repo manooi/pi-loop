@@ -14,10 +14,11 @@ import { COMMAND, LOG_DIR, ensureState } from './controller/config.mjs';
 import { run } from './controller/run.mjs';
 import { initConfig, list, mark, merge, newFeature, orch, plan, spec, status } from './controller/commands.mjs';
 import { emit } from './controller/events.mjs';
+import { dash, lead, pane, up } from './controller/director.mjs';
 
 try {
   ensureState();
-  await { run, new: newFeature, spec, plan, list, status, mark, orch, merge, 'init-config': initConfig }[COMMAND]();
+  await { run, new: newFeature, spec, plan, list, status, mark, orch, merge, up, lead, pane, dash, 'init-config': initConfig }[COMMAND]();
 } catch (err) {
   // A bug or a failed command in pil itself: short message, full stack in a log.
   const first = String(err?.message ?? err).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' ') || 'unknown error';

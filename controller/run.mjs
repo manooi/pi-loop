@@ -17,6 +17,7 @@ import { printBanner, runIteration } from './iteration.mjs';
 import { decide, loopReport, orchestratorMessage } from './orchestrator.mjs';
 import { emit } from './events.mjs';
 import { takeLock } from './lock.mjs';
+import { startNextQueued } from './director.mjs';
 
 // Why the loop can't go on, or null.
 function stopReason(plan) {
@@ -29,13 +30,14 @@ function stopReason(plan) {
   return null;
 }
 
-// One run per work folder: logs/run.lock, released on exit, Ctrl-C and crash.
+// One run per work folder: logs/run.lock, released on exit, Ctrl-C and crash. Then,
+// in the project's tmux session (pil up), a queued feature may take its place.
 // Ctrl-C / kill also end the run in the events (a stop the loop didn't choose).
 function lockRun() {
   const lock = takeLock(WORK_DIR, process.argv.slice(1).join(' '));
   if (lock.held) die(`pil is already running in this folder (pid ${lock.held.pid} since ${lock.held.started}).`);
   if (lock.stale) say.dim(`took over the lock of an earlier run that is gone (pid ${lock.stale.pid ?? '?'}${lock.stale.started ? ` since ${lock.stale.started}` : ''})`);
-  process.on('exit', lock.release);
+  process.on('exit', () => { lock.release(); startNextQueued(); });
   for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
     process.once(signal, () => {
       emit('stop', { kind: 'interrupted', why: signal });

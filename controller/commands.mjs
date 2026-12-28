@@ -252,7 +252,7 @@ const branchAt = (root) => {
   if (!branches.has(root)) branches.set(root, gitIn(root, 'symbolic-ref', '--short', '-q', 'HEAD').out || 'HEAD');
   return branches.get(root);
 };
-function featureEntry(f) {
+export function featureEntry(f) {
   const plan = loadPlan(join(f.dir, 'plan.json'));
   const events = readEvents(f.dir);
   const running = Boolean(isLocked(f.dir));

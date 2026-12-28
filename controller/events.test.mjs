@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { emit, eventsFile, readEvents, setEventTarget, summary } from './events.mjs';
+import { emit, eventsFile, notifyTargets, readEvents, setEventTarget, summary } from './events.mjs';
 
 test('summary: one line per event type', () => {
   const w = { work: '002-csv-export' };
@@ -39,4 +39,14 @@ test('emit + readEvents: appended as JSON lines, since filters, bad lines skippe
   setEventTarget('/dev/null/nope', '001-a');
   assert.doesNotThrow(() => emit('queued'));
   setEventTarget(null);
+});
+
+test('notify targets: the lead hears every event, the director only a few kinds', () => {
+  const env = { PIL_NOTIFY_PANES: '%3', PIL_NOTIFY_DIRECTOR: '%1' };
+  assert.deepEqual(notifyTargets({ type: 'loop' }, env), ['%3']);
+  assert.deepEqual(notifyTargets({ type: 'stage_start' }, env), ['%3']);
+  for (const type of ['stage_end', 'stop', 'plan_saved', 'spec_saved']) assert.deepEqual(notifyTargets({ type }, env), ['%3', '%1'], type);
+  assert.deepEqual(notifyTargets({ type: 'stop' }, { PIL_NOTIFY_DIRECTOR: '%1' }), ['%1']);
+  assert.deepEqual(notifyTargets({ type: 'stop' }, { PIL_NOTIFY_PANES: '%1, %2', PIL_NOTIFY_DIRECTOR: '%1' }), ['%1', '%2']);   // once each
+  assert.deepEqual(notifyTargets({ type: 'stop' }, {}), []);
 });

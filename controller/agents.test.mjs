@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claudeSessionExists, claudeSessionId, headlessCommand, interactiveCommand } from './agents.mjs';
+import { ROLE_COMMANDS, claudeSessionExists, claudeSessionId, headlessCommand, interactiveCommand } from './agents.mjs';
 
 test('claude session ids: a valid UUID, the same for the same pil name', () => {
   const id = claudeSessionId('w001-l07-20261219T101500');
@@ -46,7 +46,26 @@ test('claude: session lookup and pil orch', () => {
   assert.equal(claudeSessionExists(id, home), true);
 
   assert.deepEqual(interactiveCommand('claude', { session: 'orch-1', readOnly: true, exists: () => true }),
-    { cmd: 'claude', args: ['--resume', id, '--tools', 'Read,Grep,Glob', '--strict-mcp-config'] });
+    { cmd: 'claude', args: ['--resume', id, '--tools', 'Read,Grep,Glob', '--strict-mcp-config'], env: {} });
   assert.match(interactiveCommand('claude', { session: 'orch-1', exists: () => false }).error, /no session/);
   assert.deepEqual(interactiveCommand('pi', { session: 'orch-1', readOnly: true, model: 'm' }).args, ['--session-id', 'orch-1', '--tools', 'read,grep,find,ls', '--no-mcp', '--model', 'm']);
+});
+
+test('director and leads: read tools plus their pil commands, a first message only for a new session', () => {
+  const opts = { session: 'lead-002', commands: ROLE_COMMANDS.lead, guard: '/pl/extensions/command-guard.ts', systemPrompt: 'SYS', message: 'Start.' };
+  assert.deepEqual(interactiveCommand('pi', { ...opts, model: 'm' }), {
+    cmd: 'pi',
+    args: ['--session-id', 'lead-002', '--tools', 'read,grep,find,ls,bash', '--no-mcp', '-e', '/pl/extensions/command-guard.ts', '--model', 'm', '--append-system-prompt', 'SYS', 'Start.'],
+    env: { PIL_ALLOWED_COMMANDS: 'pil pane,pil status' },
+  });
+  const id = claudeSessionId('lead-002');
+  const fresh = interactiveCommand('claude', { ...opts, create: true, exists: () => false });
+  assert.deepEqual(fresh.args, ['--session-id', id, '--tools', 'Read,Grep,Glob,Bash', '--allowedTools', 'Bash(pil pane:*)', 'Bash(pil status:*)', '--strict-mcp-config', '--append-system-prompt', 'SYS', 'Start.']);
+  assert.deepEqual(fresh.env, {});
+  const again = interactiveCommand('claude', { ...opts, message: '', create: true, exists: () => true });
+  assert.deepEqual(again.args.slice(0, 2), ['--resume', id]);
+  assert.equal(again.args.at(-1), 'SYS');   // nothing after the prompt: no new first message
+  assert.match(interactiveCommand('claude', { ...opts, exists: () => false }).error, /no session/);   // create not set
+  const dir = interactiveCommand('claude', { session: 'director', commands: ROLE_COMMANDS.director, create: true, exists: () => false });
+  assert.deepEqual(dir.args.filter((a) => a.startsWith('Bash(')), ['Bash(pil list:*)', 'Bash(pil status:*)', 'Bash(pil new:*)', 'Bash(pil lead:*)', 'Bash(pil merge:*)', 'Bash(pil pane:*)']);
 });

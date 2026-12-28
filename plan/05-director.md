@@ -1,6 +1,6 @@
 # Plan: a director over feature leads, one git worktree per feature
 
-Status: in progress (Part A done) · 2026-12-28
+Status: done (Part A and Part B) · 2026-12-28
 
 ## Goal
 Several features of one project move at once, each from idea to merged, and a person follows them all from one tmux session:

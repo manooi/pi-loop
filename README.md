@@ -102,6 +102,10 @@ Per-project defaults go in `pil/config.json`, which every work folder shares. `p
 | `pil merge N` | Merge a worktree feature into the main checkout's branch (fast-forward, else rebase first; stops on a conflict), then remove its worktree and branch. Never pushes. |
 | `pil mark ID STATE` | Fix a task: `done`, `open`, `manual`, `code`, `red-ok`, `green`. |
 | `pil orch` | Open the folder's orchestrator session in pi (no `/resume` hunting), with its model and read-only tools. Ask why it picked a task, or steer it: it remembers, so the next run follows. Not while `pil` runs in that folder. |
+| `pil up` | The project's tmux session: the director agent, the feature table and the event feed (see [Director and leads](#director-and-leads-pil-up)). Attaches. |
+| `pil lead N` | Open or show feature N's window with its lead agent. `--say "<text>"`: tell the lead something. |
+| `pil pane STAGE [args]` | Run `spec`, `plan` or `run` in the feature's stage pane, right of its lead. `run` waits in a queue at `--max-parallel`. |
+| `pil dash` | The feature table, redrawn every 2s. `--events`: every feature's events, live. `--status-line`: one line (`001✔ 002▶4/6`). |
 | `pil init-config` | Write `pil/config.json` with every run option. Flags passed with it are saved; existing values are kept. |
 
 `pil spec` and `pil plan` only write the spec and plan; they never build. pi can't limit its write tool to a path, so pil loads `extensions/write-guard.ts` (`pi -e`): each may write one file (the spec writer `spec.md`, the planner its draft in `logs/`; pil writes `plan.json` and `plan.md` from the draft when you exit pi). Other writes and shell commands are blocked, and the model is told to stick to its file. MCP tools are off. Afterwards pil still warns if anything outside `pil/` changed.
@@ -120,6 +124,7 @@ pil --no-review                          # skip the reviewer
 pil --no-resume-retries                  # every retry in a fresh worker
 pil --orchestrator                       # a long-lived agent picks tasks + writes briefs (see below)
 pil --allow-dirty                        # start with uncommitted changes (they go into the first commit)
+pil pane run --max-parallel 3            # let 3 features build at once (pil up's queue)
 pil --help                               # all options
 ```
 
@@ -209,6 +214,55 @@ Every agent pil runs (orchestrator, worker, reviewer) shows what it does while i
 
 The panes only show files: each agent's run is appended to `logs/live-<role>.log` (emptied when `pil` starts). Without tmux, follow one from another terminal: `tail -f pil/001-*/logs/live-worker.log`.
 
+## Director and leads (`pil up`)
+
+Several features of one project can move at once, each from idea to merged, and you follow them all from one tmux session. Three layers, each talking only to the one next to it:
+
+- **Director** (one per project, the first window): you talk with it about every feature. It starts features, passes things on to their leads, starts builds and merges finished features when you say yes.
+- **Lead** (one per feature, its own window): takes one feature through spec → plan → build. It opens each stage in a pane next to it and explains what happened. It knows only its feature.
+- **Stages**: `pil spec`, `pil plan` and `pil` (the loop), unchanged. The loop keeps its own orchestrator, worker and reviewer.
+
+Files stay the truth (spec, plan, `logs/events.jsonl`); tmux only shows them and nudges the agents.
+
+```
+ window 0: director
+┌ director ─────────────────────────────────┬ features ─────────────────────────────┐
+│ > 002 passed T4, its tests are green.     │  #   feature          stage   tasks   │
+│   003 stopped at T2, a manual task.       │  001 mcp-settings     done    4/4  ✔  │
+│   Merge 001 into main now? [y/n]          │  002 csv-export       build   4/6  ▶  │
+│ you> yes, and start one for search        │  003 pdf-fill         stopped 1/5  ⏸  │
+│                                           ├ events ───────────────────────────────┤
+│                                           │ 10:42 002 loop 07 T4 PASS 41s         │
+│                                           │ 10:40 003 stop: T2 manual             │
+└───────────────────────────────────────────┴───────────────────────────────────────┘
+ [0 director] [1 001] [2 002] [3 003]                           001✔ 002▶4/6 003⏸
+
+ window 002
+┌ lead 002 ──────────────────┬ pil loop ──────────┬ orchestrator ─────────────┐
+│ > Loop 07: T4 passed.      │ ━━ LOOP 07 ━━ T4   │ DECISION: work T5         │
+│   T5 is next.              │ ✔ T4 PASS 41s      ├ worker ───────────────────┤
+│ you> skip the docs task    │ ━━ LOOP 08 ━━ T5   │ ▸ Edit src/export.ts      │
+│ > Opening plan adjust.     │                    ├ reviewer ─────────────────┤
+└────────────────────────────┴────────────────────┴───────────────────────────┘
+```
+
+```bash
+pil up                     # in the main checkout: make (or attach) the session
+# talk to the director: "start a feature for csv export" → it runs pil new + pil lead
+pil lead 2                 # or yourself: open (or show) feature 002's window
+pil pane run -w 2          # start a stage in its pane (what the lead runs, from its worktree)
+```
+
+- **The session**: `pil-<project>` on pil's own tmux server (`tmux -L pil-<project>`), so the panes get the environment of the shell that ran `pil up` (PATH, API keys). The first window, `director`: the director agent on the left, `pil dash` (the feature table, redrawn every 2s) right top, `pil dash --events` (every feature's events, newest last, followed live) below it. The status bar runs `pil dash --status-line` every 5s: `✎` needs you (spec, plan, ready to build), `▶` building (tasks done/total), `⏸` stopped, `✔` done, `·` queued. Each feature gets a window named by its number (at that index when it is free).
+- **Attaching**: outside tmux, `pil up` attaches (detach with prefix + `d`; everything keeps running; `pil up` again to come back). Inside pil's own session it switches to the window. Inside another tmux it doesn't nest one: it makes the session and prints `tmux -L pil-<project> attach` to run from a terminal outside tmux. `PIL_NO_ATTACH=1` makes the session without attaching (scripts, tests).
+- **`pil lead N`** opens window N with the feature's lead (cwd: its worktree) on the left, or shows it. The lead's session is saved in the feature's `state.json` (`leadSession`, and its pane as `leadPane`), so reopening resumes it; a new session starts with "Start." (it looks at the feature and asks what to build if there's no spec yet). A lead or director that exited is started again (resumed) by `pil lead N` / `pil up`. `pil lead N --say "<text>"` (the director uses it) writes a `say` event and types `[director] <text>` into the lead's pane.
+- **`pil pane <stage> [args]`** (from a lead, in its worktree; or with `-w N`) runs `pil <stage> -w N [args]` in the stage pane right of the lead: `pil pane spec "<idea>"`, `pil pane plan`, `pil pane plan adjust`, `pil pane run`. One stage at a time: a finished stage pane is replaced, an open one makes it refuse. `run` gets `--tmux`, so the agents' panes split from the run pane (the lead stays as it is). spec and plan take the focus: you answer them in that pane.
+- **Events in the panes**: the stage's events are typed into the lead's pane (`[pil 002] loop 07 T4 PASS 41s`), and the lead says what happened and what's next. The director gets only `stage_end`, `stop`, `plan_saved` and `spec_saved`. (`PIL_NOTIFY_PANES` = the lead's pane, every event; `PIL_NOTIFY_DIRECTOR` = the director's pane, those four; `PIL_TMUX_SOCKET` = the server.)
+- **The build queue**: at most `--max-parallel` features (default 2, `"max-parallel"` in `pil/config.json`) build at once. `pil pane run` at the limit writes a `queued` event and says so. When a build ends, the feature queued longest starts in its own window.
+- **What the agents may do**: read, and run a few `pil` commands. A lead: `pil pane`, `pil status`. The director: `pil list`, `pil status`, `pil new`, `pil lead`, `pil merge`, `pil pane`. It asks before it merges or starts a build; merging stays `pil merge N`, which never pushes. On pi (`--agent pi`, the default): `--tools read,grep,find,ls,bash --no-mcp -e extensions/command-guard.ts` with `PIL_ALLOWED_COMMANDS`: the guard blocks write and edit, and any shell command that doesn't start with an allowed prefix or chains or redirects (`;`, `&`, `|`, backticks, `$(`, `>`, `<`, line breaks, even in quotes). On Claude (`--agent claude`): `--tools Read,Grep,Glob,Bash --allowedTools "Bash(pil pane:*)" ... --strict-mcp-config`; another shell command asks you first. Their prompts: `prompts/director.md`, `prompts/lead.md` (a project can override them in `pil/prompts/`).
+- **Which `pil` the agents run**: their panes put `.pil-worktrees/.bin/` first on PATH, where pil writes a `pil` that runs this pi-loop with the same node. So `pil` works in their shell even when it isn't installed. The director's session name is kept in `.pil-worktrees/director.json` (git-ignored, like the worktrees).
+- `--model` (and `--agent`) apply to the director and the leads too.
+
 ## Orchestrator mode (`--orchestrator`)
 
 Workers start fresh (apart from the retry above), but one orchestrator agent keeps its memory across loops (`pi --session-id`, read-only tools). The session id is saved in the work folder's `state.json`, so the next run continues it. Each folder has its own orchestrator session. Pass `--orch-session ID` to pick a different one. `pil orch` opens it to talk to it. Before each loop the script sends it a short report of the last loop plus the open tasks; it answers with one line:
@@ -266,8 +320,9 @@ In this repo:
 | File | Role |
 |---|---|
 | `loop.mjs` | Entry point: picks the command (Node, no dependencies) |
-| `controller/` | `run` loop, the other commands, plan (+ tests), config, git/tests/agents, review, orchestrator, agent command lines (`agents.mjs`: pi or Claude), live view of their events, tmux panes, feature worktrees (`worktree.mjs`), the run lock (`lock.mjs`), events (`events.mjs`) |
-| `prompts/` | Worker, reviewer, orchestrator, spec-writer and planner instructions. A project can override one in `pil/prompts/<name>` |
+| `controller/` | `run` loop, the other commands, plan (+ tests), config, git/tests/agents, review, orchestrator, agent command lines (`agents.mjs`: pi or Claude), live view of their events, tmux panes, feature worktrees (`worktree.mjs`), the run lock (`lock.mjs`), events (`events.mjs`), the director/lead session (`session.mjs`, `director.mjs`, `dash.mjs`) |
+| `extensions/` | pi extensions: `write-guard.ts` (spec writer, planner: one file), `command-guard.ts` (director, leads: a few `pil` commands) |
+| `prompts/` | Worker, reviewer, orchestrator, spec-writer, planner, lead and director instructions. A project can override one in `pil/prompts/<name>` |
 | `examples/todo-api/plan.md` | Example spec + checklist (see below) |
 | `plan/` | Plans for changes to pi-loop itself, one file each |
 
@@ -284,5 +339,6 @@ pil --model deepseek/deepseek-v4.1-flash-1214
 ## Tests
 
 ```bash
-npm test      # plan from file / render / tick / split, work folder names, worktrees + merge, lock, events, stages
+npm test      # plan from file / render / tick / split, work folder names, worktrees + merge, lock, events, stages,
+              # tmux command lines, status line + dash, build queue, command guard
 ```

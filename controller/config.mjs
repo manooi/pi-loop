@@ -46,6 +46,15 @@ Commands:
   orch                 open the folder's orchestrator session (pi or claude), to ask it
                        things or steer it (not while pil runs in this folder)
   mark ID STATE        STATE: done | open | manual | code | red-ok | green
+  up                   the project's tmux session: the director agent (window 0) with
+                       the feature table and the event feed; attaches (see README)
+  lead NUM             open (or show) the feature's window: its lead agent, resumed
+                       --say "<text>": tell the lead something (from the director)
+  pane STAGE [ARGS]    run spec|plan|run in the feature's stage pane, right of its lead
+                       (pil pane spec "<idea>", pil pane plan [adjust], pil pane run).
+                       run waits in a queue while --max-parallel features build
+  dash                 the feature table, redrawn every 2s. --events: the event feed
+                       of every feature. --status-line: one line for tmux's status bar
   init-config          write pil/config.json (shared by all folders) with every run option
                        (flags given are saved; existing values kept; null = default)
 
@@ -70,6 +79,7 @@ Run options:
   --allow-dirty        start even with uncommitted changes (they go into the first loop's commit)
   --tmux               watch the agents work: a tmux window with a pane each for the
                        loop, the orchestrator, the worker (and its subagents), the reviewer
+  --max-parallel N     features building at once from pil pane run (default 2)
   --step               pause after every loop
   --dry-run            print the next prompt, don't run pi
   -h, --help           show this help
@@ -106,15 +116,19 @@ const OPTIONS = {
   print:          { type: 'boolean' },   // spec
   replace:        { type: 'boolean' },   // plan
   json:           { type: 'boolean' },   // list, status
+  'max-parallel': { type: 'string' },    // pane run
+  say:            { type: 'string' },    // lead
+  events:         { type: 'boolean' },   // dash
+  'status-line':  { type: 'boolean' },   // dash
   work:           { type: 'string', short: 'w' },   // which work folder
   help:           { type: 'boolean', short: 'h' },
 };
 const DEFAULTS = {
-  'max-iters': 12, 'max-retries': 2, agent: 'pi', model: '', review: true, 'resume-retries': true,
+  'max-iters': 12, 'max-retries': 2, 'max-parallel': 2, agent: 'pi', model: '', review: true, 'resume-retries': true,
   orchestrator: false,
   'allow-dirty': false, step: false, 'dry-run': false, tmux: false,
 };
-const COMMANDS = ['run', 'new', 'spec', 'plan', 'list', 'status', 'mark', 'orch', 'merge', 'init-config'];
+const COMMANDS = ['run', 'new', 'spec', 'plan', 'list', 'status', 'mark', 'orch', 'merge', 'up', 'lead', 'pane', 'dash', 'init-config'];
 
 export function die(msg, usage = false) { console.error(usage ? `${msg}\n\n${USAGE}` : msg); process.exit(1); }
 
@@ -302,7 +316,7 @@ export function stripComments(text) {
   return out;
 }
 
-function readJson(file, fallback) {
+export function readJson(file, fallback) {
   if (!existsSync(file)) return fallback;
   try { return JSON.parse(stripComments(readFileSync(file, 'utf8'))); } catch (err) { die(`${file}: ${err.message}`); }
 }
@@ -316,6 +330,7 @@ const CONFIG = [
   ['max-iters',        'max-iters',                'Max loops in one run.'],
   ['max-retries',      'max-retries',              'Attempts per task in one run before the loop stops.'],
   ['resume-retries',   'resume-retries',           'First retry after failed tests continues the worker\'s pi session (it remembers what it did); false = always a fresh worker.'],
+  ['max-parallel',     'max-parallel',             'Features that build at once when the leads start them (pil pane run); more wait in a queue and start as runs end.'],
   ['allow-dirty',      'allow-dirty',              'Start even with uncommitted changes (they go into the first loop\'s commit).'],
   ['step',             'step',                     'Pause after every loop.'],
   ['tmux',             'tmux',                     'Run in tmux with a pane per agent (orchestrator, worker and its subagents, reviewer) to watch them work.'],
@@ -333,7 +348,7 @@ const CONFIG = [
     + '10-20 if it drifts on a long plan (repeats old advice, mixes up tasks). 1 = no memory: turn it off instead.'],
 ];
 const GROUPS = { review: 'The reviewer: checks each task\'s diff, read-only.', orchestrator: 'The orchestrator (see README).' };
-const NUMBERS = ['max-iters', 'max-retries', 'orch-compact-pct', 'orch-max-calls'];
+const NUMBERS = ['max-iters', 'max-retries', 'max-parallel', 'orch-compact-pct', 'orch-max-calls'];
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // config.json → { flag: value }, refusing unknown keys and wrong types.
@@ -395,6 +410,7 @@ function positiveInt(name) {
 
 export const MAX_ITERS    = positiveInt('max-iters');
 export const MAX_RETRIES  = positiveInt('max-retries');
+export const MAX_PARALLEL = positiveInt('max-parallel');
 function agentOpt(name) {
   const a = opt(name);
   if (!AGENTS.includes(a)) die(`--${name} must be ${AGENTS.join(' or ')}${where(name)}`, flags[name] !== undefined);
@@ -420,6 +436,9 @@ export const DRY_RUN      = opt('dry-run');
 export const PRINT        = flags.print ?? false;
 export const REPLACE      = flags.replace ?? false;
 export const JSON_OUT     = flags.json ?? false;
+export const SAY          = flags.say ?? null;          // lead --say
+export const DASH_EVENTS  = flags.events ?? false;      // dash --events
+export const STATUS_LINE  = flags['status-line'] ?? false;   // dash --status-line
 
 if (PICKED.name) setWork(PICKED.name);   // picked above, before ROOT
 

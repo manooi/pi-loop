@@ -72,12 +72,35 @@ export function headlessCommand(agent, prompt, { model = '', session = '', readO
   throw new Error(`unknown agent "${agent}" (use ${AGENTS.join(' or ')})`);
 }
 
-// Command line for an interactive session (`pil orch`): same session and tools.
-export function interactiveCommand(agent, { model = '', session, readOnly = false, piArgs = [], exists = claudeSessionExists }) {
+// The pil commands the director and a lead may run (and nothing else in a shell).
+export const ROLE_COMMANDS = {
+  lead: ['pil pane', 'pil status'],
+  director: ['pil list', 'pil status', 'pil new', 'pil lead', 'pil merge', 'pil pane'],
+};
+
+// Read tools plus a shell that runs only these command prefixes. pi: its bash tool,
+// fenced by extensions/command-guard.ts (guard = its path) through PIL_ALLOWED_COMMANDS.
+// Claude: Bash, with the prefixes pre-approved (anything else asks the person).
+function commandTools(agent, commands, guard) {
+  if (agent === 'pi') return { args: ['--tools', 'read,grep,find,ls,bash', '--no-mcp', '-e', guard], env: { PIL_ALLOWED_COMMANDS: commands.join(',') } };
+  return { args: ['--tools', 'Read,Grep,Glob,Bash', '--allowedTools', ...commands.map((c) => `Bash(${c}:*)`), '--strict-mcp-config'], env: {} };
+}
+
+// Command line for an interactive session: `pil orch` (an existing session, read-only),
+// the director and the leads (commands: ROLE_COMMANDS[role]). Returns { cmd, args, env }
+// or { error }.
+//   create:       start the session if it doesn't exist yet (else: an error)
+//   systemPrompt: appended to the agent's own (--append-system-prompt)
+//   message:      the first user message ('' = wait for the person)
+export function interactiveCommand(agent, { model = '', session, readOnly = false, commands = null, guard = '', systemPrompt = '', message = '', create = false, piArgs = [], exists = claudeSessionExists }) {
+  const tools = commands ? commandTools(agent, commands, guard) : { args: readOnly ? READ_ONLY[agent] : [], env: {} };
+  const tail = [...(model ? ['--model', model] : []), ...(systemPrompt ? ['--append-system-prompt', systemPrompt] : []), ...(message ? [message] : [])];
   if (agent === 'pi') {
-    return { cmd: 'pi', args: ['--session-id', session, ...(readOnly ? READ_ONLY.pi : []), ...piArgs, ...(model ? ['--model', model] : [])] };
+    return { cmd: 'pi', args: ['--session-id', session, ...tools.args, ...piArgs, ...tail], env: tools.env };
   }
+  if (agent !== 'claude') throw new Error(`unknown agent "${agent}" (use ${AGENTS.join(' or ')})`);
   const id = claudeSessionId(session);
-  if (!exists(id)) return { error: `Claude has no session ${id} (pil name ${session}) on this machine.` };
-  return { cmd: 'claude', args: ['--resume', id, ...(readOnly ? READ_ONLY.claude : []), ...(model ? ['--model', model] : [])] };
+  const have = exists(id);
+  if (!have && !create) return { error: `Claude has no session ${id} (pil name ${session}) on this machine.` };
+  return { cmd: 'claude', args: [have ? '--resume' : '--session-id', id, ...tools.args, ...tail], env: tools.env };
 }
