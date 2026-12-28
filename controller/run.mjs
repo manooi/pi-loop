@@ -29,8 +29,6 @@ function stopReason(plan) {
   return null;
 }
 
-// Worker session id, e.g. w001-l07-20261219T101500: pi keeps it (the user pil runs
-// as, under ~/.pi/agent/sessions/), so you can open it to see what the worker did.
 // One run per work folder: logs/run.lock, released on exit, Ctrl-C and crash.
 // Ctrl-C / kill also end the run in the events (a stop the loop didn't choose).
 function lockRun() {
@@ -50,6 +48,8 @@ function lockRun() {
 // A stop the loop chose: in the events too (kind: done|manual|retries|max-iters|orchestrator|error|dirty).
 const stopped = (kind, why) => emit('stop', { kind, why: why ?? '' });
 
+// Worker session id, e.g. w001-l07-20261219T101500: pi keeps it (the user pil runs
+// as, under ~/.pi/agent/sessions/), so you can open it to see what the worker did.
 const workerSession = (n) => `w${WORK.slice(0, WORK.indexOf('-'))}-l${n}-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}`;
 
 export async function run() {
