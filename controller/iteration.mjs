@@ -62,10 +62,14 @@ async function verify({ n, plan, task, piCode, gate, newGate }) {
 
 // Commit everything (even if nothing changed: history stays 1 commit per loop).
 // Returns the number of changed files.
+// A FAIL or ERROR commit skips the project's git hooks (--no-verify): it saves work
+// that failed the checks on purpose, so the next attempt starts from it, and a
+// pre-commit hook that runs the tests or lint would refuse it. PASS commits run them.
 function checkpoint(n, task, { status, reason }) {
   git('add', '-A');
   const files = git('diff', '--cached', '--name-only').split('\n').filter(Boolean).length;
-  git('commit', '-qm', `${WORK.slice(0, WORK.indexOf('-'))} loop ${n}: ${task.id} ${status}${reason ? ` (${reason})` : ''}`, '--allow-empty');
+  git('commit', '-qm', `${WORK.slice(0, WORK.indexOf('-'))} loop ${n}: ${task.id} ${status}${reason ? ` (${reason})` : ''}`, '--allow-empty',
+    ...(status === 'PASS' ? [] : ['--no-verify']));
   return files;
 }
 
