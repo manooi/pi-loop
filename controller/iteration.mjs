@@ -1,9 +1,10 @@
-// One loop iteration: run pi → verify (changes + tests + review) → mark done → commit → report.
+// One loop iteration: run the worker (pi or claude) → verify (changes + tests + review) → mark done → commit → report.
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { LOG_DIR, MODEL, REVIEW, STATE, WORK, liveFile } from './config.mjs';
+import { AGENT, LOG_DIR, MODEL, REVIEW, STATE, WORK, liveFile } from './config.mjs';
+import { sessionLabel } from './agents.mjs';
 import { say } from './say.mjs';
-import { gateCommand, git, runPi, runTests } from './shell.mjs';
+import { gateCommand, git, runAgent, runTests } from './shell.mjs';
 import { review } from './review.mjs';
 import { markDone, writePlan } from './store.mjs';
 import { appendSummary } from './summary.mjs';
@@ -13,7 +14,7 @@ export function printBanner({ n, task, attempt, maxAttempts, agentLog, session, 
   say.banner(`━━━━━━━━━━ LOOP ${n} ━━ ${task.id} ━━ attempt ${attempt}/${maxAttempts} ━━━━━━━━━━`);
   say.dim(task.desc);
   say.dim(`log: ${agentLog}`);
-  say.dim(`session: ${session}${resumed ? ' (continues the last attempt)' : ''}`);
+  say.dim(`session: ${sessionLabel(AGENT, session)}${resumed ? ' (continues the last attempt)' : ''}`);
 }
 
 const pass = { status: 'PASS', reason: '', feedback: '' };
@@ -34,7 +35,7 @@ export function parseGateLine(output) {
 // On failure, `feedback` is what the next attempt is told.
 //   gate: the test command (the plan's, or the one this worker just found)
 async function verify({ n, plan, task, piCode, gate, newGate }) {
-  if (piCode !== 0) return fail(`pi exit ${piCode}`);
+  if (piCode !== 0) return fail(`${AGENT} exit ${piCode}`);
   if (!gate) return fail('no gate', 'You did not end your answer with a `GATE: <command>` line. Find how this project runs its full checks (see "Test gate" in the instructions), and report it.');
 
   git('add', '-A');
@@ -78,11 +79,11 @@ function report(n, task, { status, reason }, secs, files) {
 // Returns the verify result, so the main loop can pass `feedback` to a retry.
 // PASS → task done (and its box ticked in the source file, in the same commit).
 // FAIL → lastFailure saved, so even a restarted run retries with the reason.
-//   session: the worker's pi session id (new, or the last attempt's to continue it)
+//   session: the worker's session name (new, or the last attempt's to continue it)
 export async function runIteration({ n, plan, task, prompt, agentLog, session, attempt }) {
   const start = Date.now();
   const title = `loop ${n} · ${task.id} · worker${attempt ? ` · attempt ${attempt}` : ''}`;
-  const piCode = await runPi(prompt, agentLog, { model: MODEL, session, live: { file: liveFile('worker'), title, detail: task.desc } });
+  const piCode = await runAgent(prompt, agentLog, { agent: AGENT, model: MODEL, session, live: { file: liveFile('worker'), title, detail: task.desc } });
   try {
     return await afterWorker({ n, plan, task, agentLog, piCode, start });
   } catch (err) {

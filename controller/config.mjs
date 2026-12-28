@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { AGENTS, readOnlyArgs } from './agents.mjs';
 import { loadPlan, savePlan } from './plan.mjs';
 import { WORK_RE, nextWorkName, pickWork, slugify, workNumber } from './work.mjs';
 export { slugify };
@@ -31,7 +32,7 @@ Commands:
                        drop. It sees why the loop is stuck, if it is
   list                 all work folders and how far each one is
   status               show the plan and last failures
-  orch                 open the folder's orchestrator session in pi, to ask it
+  orch                 open the folder's orchestrator session (pi or claude), to ask it
                        things or steer it (not while pil runs in this folder)
   mark ID STATE        STATE: done | open | manual | code | red-ok | green
   init-config          write pil/config.json (shared by all folders) with every run option
@@ -41,13 +42,16 @@ Run options:
   -w, --work NUM|NAME  which work folder (default: the newest with open tasks)
   --max-iters N        max loops in this run            (default 12)
   --max-retries N      attempts per task in this run    (default 2)
-  --model PATTERN      pi model for every agent         (default: pi's default)
-  --review-model P     pi model for the reviewer        (default: same as --model)
+  --agent pi|claude    what runs the worker: pi, or Claude Code (claude -p)  (default pi)
+  --model PATTERN      model for every agent            (default: the agent's own default)
+  --review-agent A     what runs the reviewer           (default: same as --agent)
+  --review-model P     model for the reviewer           (default: --model if same agent)
   --no-review          skip the reviewer step
   --no-resume-retries  retry in a fresh worker even after a test failure (default: the first
                        retry after failed tests continues the worker's pi session)
   --orchestrator       one long-lived agent picks tasks and writes briefs
-  --orch-model P       pi model for the orchestrator    (default: same as --model)
+  --orch-agent A       what runs the orchestrator       (default: same as --agent)
+  --orch-model P       model for the orchestrator       (default: --model if same agent)
   --orch-session ID    orchestrator session             (default: the last one, else new)
   --orch-compact-pct N orchestrator compacts above N% of its window (default: compactPct in pi settings)
   --compact-ext PATH   load pi-compact-pct from a file  (only if the pi-extensions package isn't installed)
@@ -69,11 +73,14 @@ picks it, or the first worker finds it and the reviewer checks it.`;
 const OPTIONS = {
   'max-iters':    { type: 'string' },
   'max-retries':  { type: 'string' },
+  agent:          { type: 'string' },
   model:          { type: 'string' },
+  'review-agent': { type: 'string' },
   'review-model': { type: 'string' },
   review:         { type: 'boolean' },   // --no-review turns it off
   'resume-retries': { type: 'boolean' }, // --no-resume-retries turns it off
   orchestrator:   { type: 'boolean' },
+  'orch-agent':   { type: 'string' },
   'orch-model':   { type: 'string' },
   'orch-session': { type: 'string' },
   'orch-compact-pct': { type: 'string' },
@@ -89,7 +96,7 @@ const OPTIONS = {
   help:           { type: 'boolean', short: 'h' },
 };
 const DEFAULTS = {
-  'max-iters': 12, 'max-retries': 2, model: '', review: true, 'resume-retries': true,
+  'max-iters': 12, 'max-retries': 2, agent: 'pi', model: '', review: true, 'resume-retries': true,
   orchestrator: false,
   'allow-dirty': false, step: false, 'dry-run': false, tmux: false,
 };
@@ -258,7 +265,8 @@ function readJson(file, fallback) {
 // config.json layout: [flag, path in the file, what it does]. Grouped by agent;
 // a flag maps to one path (--orch-model ↔ orchestrator.model).
 const CONFIG = [
-  ['model',            'model',                    'pi model for every agent ("" = pi\'s default), e.g. "deepseek/deepseek-v4.1-flash-1214".'],
+  ['agent',            'agent',                    'What runs the worker (and the reviewer and orchestrator, unless set below): "pi", or "claude" for Claude Code (claude -p). pil spec / pil plan always use pi.'],
+  ['model',            'model',                    'Model for every agent ("" = the agent\'s default): a pi --model pattern, e.g. "deepseek/deepseek-v4.1-flash-1214", or a claude --model, e.g. "sonnet".'],
   ['max-iters',        'max-iters',                'Max loops in one run.'],
   ['max-retries',      'max-retries',              'Attempts per task in one run before the loop stops.'],
   ['resume-retries',   'resume-retries',           'First retry after failed tests continues the worker\'s pi session (it remembers what it did); false = always a fresh worker.'],
@@ -267,10 +275,12 @@ const CONFIG = [
   ['tmux',             'tmux',                     'Run in tmux with a pane per agent (orchestrator, worker and its subagents, reviewer) to watch them work.'],
   ['dry-run',          'dry-run',                  'Print the next prompt and stop; don\'t run pi.'],
   ['review',           'review.enabled',           'Run the read-only reviewer after the tests pass.'],
-  ['review-model',     'review.model',             'pi model for the reviewer (null = same as model).'],
+  ['review-agent',     'review.agent',             'What runs the reviewer: "pi" or "claude" (null = same as agent).'],
+  ['review-model',     'review.model',             'Model for the reviewer (null = model, if the reviewer runs on the same agent; else its default).'],
   ['orchestrator',     'orchestrator.enabled',     'One long-lived agent picks the next task and writes the worker\'s brief.'],
-  ['orch-model',       'orchestrator.model',       'pi model for the orchestrator (null = same as model).'],
-  ['orch-compact-pct', 'orchestrator.compact-pct', 'Compact above this % of its context window, 1-95 (null = compactPct in pi settings).'],
+  ['orch-agent',       'orchestrator.agent',       'What runs the orchestrator: "pi" or "claude" (null = same as agent).'],
+  ['orch-model',       'orchestrator.model',       'Model for the orchestrator (null = model, if it runs on the same agent; else its default).'],
+  ['orch-compact-pct', 'orchestrator.compact-pct', 'pi only: compact above this % of its context window, 1-95 (null = compactPct in pi settings). Claude compacts on its own.'],
   ['compact-ext',      'orchestrator.compact-ext', 'Path to the pi-compact-pct extension file (only if the pi-extensions package isn\'t installed).'],
   ['orch-max-calls',   'orchestrator.max-calls',   'Start a fresh orchestrator session after this many calls, about one per task (null = never).\n'
     + 'Count restarts each pil run. Suggested: null normally (compaction caps context);\n'
@@ -339,11 +349,23 @@ function positiveInt(name) {
 
 export const MAX_ITERS    = positiveInt('max-iters');
 export const MAX_RETRIES  = positiveInt('max-retries');
+function agentOpt(name) {
+  const a = opt(name);
+  if (!AGENTS.includes(a)) die(`--${name} must be ${AGENTS.join(' or ')}${where(name)}`, flags[name] !== undefined);
+  return a;
+}
+export const AGENT        = agentOpt('agent');
+export const REVIEW_AGENT = opt('review-agent') == null ? AGENT : agentOpt('review-agent');
+export const ORCH_AGENT   = opt('orch-agent') == null ? AGENT : agentOpt('orch-agent');
 export const MODEL        = opt('model');
-export const REVIEW_MODEL = opt('review-model') ?? MODEL;
+// --model is a pi pattern or a claude model: it only carries over to an agent of the same kind.
+const modelFor = (agent, own) => opt(own) ?? (agent === AGENT ? MODEL : '');
+export const REVIEW_MODEL = modelFor(REVIEW_AGENT, 'review-model');
 export const REVIEW       = opt('review');
 export const ORCHESTRATOR = opt('orchestrator');
-export const ORCH_MODEL   = opt('orch-model') ?? MODEL;
+export const ORCH_MODEL   = modelFor(ORCH_AGENT, 'orch-model');
+// pil spec / pil plan run pi (its write guard is a pi extension): --model only if it's a pi one.
+export const PI_MODEL     = AGENT === 'pi' ? MODEL : '';
 export const ALLOW_DIRTY  = opt('allow-dirty');
 export const RESUME_RETRIES = opt('resume-retries');
 export const STEP         = opt('step');
@@ -393,7 +415,7 @@ function compactArgs() {
   return args;
 }
 
-// pi flags for a read-only agent (reviewer, orchestrator, planner):
+// pi flags for a read-only agent (planner; agents.mjs has each backend's):
 //   --tools  only these built-in tools → no bash, edit, write
 //   --no-mcp MCP tools too (--tools keeps them otherwise)
-export const READ_ONLY_PI_ARGS = ['--tools', 'read,grep,find,ls', '--no-mcp'];
+export const READ_ONLY_PI_ARGS = readOnlyArgs('pi');

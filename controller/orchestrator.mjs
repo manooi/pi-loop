@@ -1,13 +1,14 @@
-// Orchestrator: one pi session that lives across loops (--session-id), picks
+// Orchestrator: one agent session (pi or claude) that lives across loops, picks
 // the next task and writes the worker's brief. Read-only tools only.
 // The script still owns checks, commits and limits — this only advises.
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { LOG_DIR, ORCH_COMPACT_ARGS, ORCH_MAX_CALLS, ORCH_MODEL, ORCH_SESSION, READ_ONLY_PI_ARGS, liveFile, saveOrchSession } from './config.mjs';
+import { LOG_DIR, ORCH_AGENT, ORCH_COMPACT_ARGS, ORCH_MAX_CALLS, ORCH_MODEL, ORCH_SESSION, liveFile, saveOrchSession } from './config.mjs';
+import { sessionLabel } from './agents.mjs';
 import { splitTask, workableTasks } from './plan.mjs';
 import { writePlan } from './store.mjs';
 import { fillPrompt } from './prompt.mjs';
-import { git, runPi } from './shell.mjs';
+import { git, runAgent } from './shell.mjs';
 import { say } from './say.mjs';
 
 let calls = 0;      // calls to the current session (first one includes the instructions)
@@ -69,12 +70,14 @@ export async function decide(plan, report) {
   totalCalls++;
   const logFile = `${LOG_DIR}/${ORCH_SESSION}-${String(totalCalls).padStart(2, '0')}.log`;
   console.log();
-  say.dim(`orchestrator (${session}) log: ${logFile}`);
+  say.dim(`orchestrator (${sessionLabel(ORCH_AGENT, session)}) log: ${logFile}`);
 
-  const code = await runPi(message, logFile, {
+  const code = await runAgent(message, logFile, {
+    agent: ORCH_AGENT,
     model: ORCH_MODEL,
     session,
-    extra: [...READ_ONLY_PI_ARGS, ...ORCH_COMPACT_ARGS],
+    readOnly: true,
+    piArgs: ORCH_COMPACT_ARGS,
     live: { file: liveFile('orchestrator'), title: `orchestrator · call ${totalCalls}` },
   });
   const d = code === 0 ? parseDecision(readFileSync(logFile, 'utf8')) : null;
@@ -84,7 +87,7 @@ export async function decide(plan, report) {
     return { action: 'work', task: workableTasks(plan)[0], brief: '' };
   };
 
-  if (code !== 0) return fallback(`pi exit ${code}`);
+  if (code !== 0) return fallback(`${ORCH_AGENT} exit ${code}`);
   if (!d) return fallback('no valid DECISION line');
 
   if (d.action === 'stop') return { action: 'stop', why: String(d.why ?? 'no reason given') };

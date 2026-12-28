@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRenderer, lineSplitter, oneLine, toolSummary } from './live.mjs';
+import { createClaudeRenderer, createRenderer, lineSplitter, oneLine, toolSummary } from './live.mjs';
 
 const run = (events) => {
   let out = '';
@@ -72,4 +72,44 @@ test('lines split on LF only, across chunks', () => {
   s.push(':1}\ntail');
   s.end();
   assert.deepEqual(got, ['{"a":"x\u2028y"}', '{"b":1}', 'tail']);
+});
+
+// ── Claude Code (claude -p --output-format stream-json) ─────────────
+const runClaude = (events) => {
+  let out = '';
+  const r = createClaudeRenderer((s) => { out += s; }, { color: false });
+  for (const e of events) r.feed(typeof e === 'string' ? e : JSON.stringify(e));
+  return { r, out };
+};
+const sev = (event, extra = {}) => ({ type: 'stream_event', event, parent_tool_use_id: null, api_message_id: 'm1', ...extra });
+const msg = (id, content, extra = {}) => ({ type: 'assistant', message: { id, role: 'assistant', content }, parent_tool_use_id: null, ...extra });
+
+test('claude: streams text, one line per tool call, subagent calls, final answer from result', () => {
+  const { r, out } = runClaude([
+    { type: 'system', subtype: 'init', session_id: 'x' },
+    sev({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'plan' } }),
+    sev({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Running' } }),
+    sev({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: ' tests.' } }),
+    msg('m1', [{ type: 'text', text: 'Running tests.' }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }]),
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: '1 failing' }] }, parent_tool_use_id: null },
+    msg('m2', [{ type: 'tool_use', id: 't2', name: 'Agent', input: { subagent_type: 'Explore', description: 'find router' } }]),
+    msg('m3', [{ type: 'tool_use', id: 't3', name: 'Grep', input: { pattern: 'router', path: 'src' } }], { parent_tool_use_id: 't2' }),
+    sev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'sub text' } }, { parent_tool_use_id: 't2' }),
+    msg('m4', [{ type: 'text', text: 'Done.\nGATE: npm test' }]),   // not streamed: shown whole
+    { type: 'result', subtype: 'success', is_error: false, result: 'Done.\nGATE: npm test', total_cost_usd: 0.12 },
+  ]);
+  assert.equal(out, '… plan\nRunning tests.\n▸ Bash npm test\n  ✘ 1 failing\n▸ Agent Explore: find router\n  ↳ Explore: Grep router in src\nDone.\nGATE: npm test\n');
+  assert.equal(r.final, 'Done.\nGATE: npm test');
+  assert.equal(r.tools, 2);
+  assert.equal(r.cost, 0.12);
+  assert.equal(r.exitCode(0), 0);
+});
+
+test('claude: an error result or no result gives a nonzero exit code', () => {
+  const { r, out } = runClaude([{ type: 'result', subtype: 'error_max_turns', is_error: true, result: 'hit the limit' }]);
+  assert.match(out, /✘ error_max_turns: hit the limit/);
+  assert.equal(r.final, '');
+  assert.equal(r.exitCode(0), 1);
+  assert.equal(runClaude([]).r.error, 'no answer');
+  assert.equal(runClaude([]).r.exitCode(3), 3);
 });

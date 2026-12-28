@@ -4,13 +4,14 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import {
-  ARGS, CALLER_CWD, CONFIG_FILE, HOME, LOG_DIR, MODEL, ORCH_COMPACT_ARGS, ORCH_MODEL, SAVED_ORCH_SESSION, PLAN_FILE, PLAN_MD, PRINT, PROGRESS, READ_ONLY_PI_ARGS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
+  ARGS, CALLER_CWD, CONFIG_FILE, HOME, LOG_DIR, ORCH_AGENT, ORCH_COMPACT_ARGS, ORCH_MODEL, PI_MODEL, SAVED_ORCH_SESSION, PLAN_FILE, PLAN_MD, PRINT, PROGRESS, REPLACE, ROOT, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
   die, configText, listWorks, newWork, requireWork, setWork, slugify,
 } from './config.mjs';
 import { KINDS, TESTS, draftOf, findTask, importMarkdown, loadPlan, openTasks, renderPlan, tasksFromDraft, tasksFromPlanner } from './plan.mjs';
 import { markDone, readPlan, specPath, writePlan } from './store.mjs';
 import { fillPrompt } from './prompt.mjs';
-import { dirtyFiles, git, runPi, statusPath } from './shell.mjs';
+import { interactiveCommand, sessionLabel } from './agents.mjs';
+import { dirtyFiles, git, runAgent, statusPath } from './shell.mjs';
 import { say } from './say.mjs';
 
 // ── spec ────────────────────────────────────────────────────────────
@@ -30,7 +31,7 @@ export async function spec() {
     ? `Idea: ${idea}${PRINT ? '\n\nDo not ask questions: make sensible choices and list them under "## Assumptions".' : ''}`
     : `Review and improve the existing spec at ${SPEC_FILE}.`;
   const args = ['--append-system-prompt', system, ...writeOnlyArgs(), '--no-session'];
-  if (MODEL) args.push('--model', MODEL);
+  if (PI_MODEL) args.push('--model', PI_MODEL);
   if (PRINT) args.push('-p');
   args.push(message);
 
@@ -85,7 +86,7 @@ export async function plan() {
   const prompt = fillPrompt('planner.md', existing, { existing: '', spec: specFile, mode: fillPrompt('planner-print.md', existing) });
   const logFile = `${LOG_DIR}/plan-${Date.now()}.log`;
   say.dim(`planner log: ${logFile}`);
-  const code = await runPi(prompt, logFile, { model: MODEL, extra: [...READ_ONLY_PI_ARGS, `@${specFile}`] });
+  const code = await runAgent(prompt, logFile, { agent: 'pi', model: PI_MODEL, readOnly: true, attach: [specFile] });
   if (code !== 0) die(`planner: pi exit ${code}`);
 
   const answer = parsePlannerJson(readFileSync(logFile, 'utf8'));
@@ -121,7 +122,7 @@ async function planChat() {
     : '';
   const system = fillPrompt('planner.md', existing, { existing: current, spec: specFile, mode: fillPrompt('planner-chat.md', existing, { draft: draftFile }) });
   const args = ['--append-system-prompt', system, ...writeOnlyArgs(), '--no-session'];
-  if (MODEL) args.push('--model', MODEL);
+  if (PI_MODEL) args.push('--model', PI_MODEL);
   const ask = stuck.length ? `The loop is stuck on ${stuck.map((t) => t.id).join(', ')}. Show me the plan, why it's stuck, and how you would change the plan to get past it.`
     : start.tasks.length ? 'Show me the current plan and what you would change.' : 'Plan this spec.';
   args.push(`@${specFile}`, ask);
@@ -264,19 +265,19 @@ export function mark() {
 // ── init-config ─────────────────────────────────────────────────────
 // Write every run option to config.json: flags given now, else what's there, else defaults.
 // ── orch ────────────────────────────────────────────────────────────
-// Open the work folder's orchestrator session in interactive pi (instead of
-// pi + /resume): same session, model and read-only tools as in the loop. What you
+// Open the work folder's orchestrator session interactively, in pi or claude (no
+// /resume hunting): same session, model and read-only tools as in the loop. What you
 // tell it stays in its memory, so it steers the next run's choices.
 export function orch() {
   requireWork();
   if (ARGS.length) die('Usage: pil orch (pick another session with --orch-session ID)');
   if (!SAVED_ORCH_SESSION) die(`No orchestrator session in ${WORK_DIR} yet: it starts with the first loop of pil --orchestrator.`);
-  say.dim(`orchestrator session ${SAVED_ORCH_SESSION} (read-only tools). Exit pi to return.`);
+  const { cmd, args, error } = interactiveCommand(ORCH_AGENT, { model: ORCH_MODEL, session: SAVED_ORCH_SESSION, readOnly: true, piArgs: ORCH_COMPACT_ARGS });
+  if (error) die(`${error} Is the orchestrator agent the one the run used (--orch-agent)?`);
+  say.dim(`orchestrator session ${sessionLabel(ORCH_AGENT, SAVED_ORCH_SESSION)} (read-only tools). Exit ${cmd} to return.`);
   say.dim('Not while pil runs in this folder: both would write to the session.');
-  const args = ['--session-id', SAVED_ORCH_SESSION, ...READ_ONLY_PI_ARGS, ...ORCH_COMPACT_ARGS];
-  if (ORCH_MODEL) args.push('--model', ORCH_MODEL);
-  const r = spawnSync('pi', args, { stdio: 'inherit' });
-  if (r.error) die(`could not start pi: ${r.error.message}`);
+  const r = spawnSync(cmd, args, { stdio: 'inherit' });
+  if (r.error) die(`could not start ${cmd}: ${r.error.message}`);
   process.exitCode = r.status ?? 1;
 }
 

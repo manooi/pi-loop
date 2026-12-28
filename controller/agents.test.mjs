@@ -1,0 +1,52 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { claudeSessionExists, claudeSessionId, headlessCommand, interactiveCommand } from './agents.mjs';
+
+test('claude session ids: a valid UUID, the same for the same pil name', () => {
+  const id = claudeSessionId('w001-l07-20261219T101500');
+  assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(claudeSessionId('w001-l07-20261219T101500'), id);
+  assert.notEqual(claudeSessionId('orch-x-r2'), claudeSessionId('orch-x'));
+  const uuid = 'E6CC2B85-9A3A-4259-8CB4-921E123444E1';
+  assert.equal(claudeSessionId(uuid), uuid.toLowerCase());   // already a UUID: kept
+});
+
+test('pi: same command line as before', () => {
+  const c = headlessCommand('pi', 'do it', { model: 'm', session: 's1', readOnly: true, attach: ['x.diff'], piArgs: ['--compact-pct', '70'] });
+  assert.deepEqual(c, { cmd: 'pi', args: ['-p', '--mode', 'json', '--session-id', 's1', '--model', 'm', '--tools', 'read,grep,find,ls', '--no-mcp', '--compact-pct', '70', '@x.diff', 'do it'], input: null });
+  assert.deepEqual(headlessCommand('pi', 'p').args, ['-p', '--mode', 'json', '--no-session', 'p']);
+});
+
+test('claude: new session, then resume; worker skips approvals; reviewer read-only; prompt on stdin', () => {
+  const id = claudeSessionId('s1');
+  const fresh = headlessCommand('claude', 'do it', { session: 's1', exists: () => false });
+  assert.deepEqual(fresh.args, ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--session-id', id, '--permission-mode', 'bypassPermissions']);
+  assert.equal(fresh.input, 'do it');
+  const again = headlessCommand('claude', 'more', { session: 's1', model: 'sonnet', piArgs: ['--compact-pct', '70'], exists: () => true });
+  assert.deepEqual(again.args.slice(5), ['--resume', id, '--model', 'sonnet', '--permission-mode', 'bypassPermissions']);
+
+  const dir = mkdtempSync(join(tmpdir(), 'pil-agents-'));
+  const diff = join(dir, 'a.diff');
+  writeFileSync(diff, '+x\n');
+  const rev = headlessCommand('claude', 'review', { readOnly: true, attach: [diff] });
+  assert.deepEqual(rev.args.slice(5), ['--no-session-persistence', '--tools', 'Read,Grep,Glob', '--strict-mcp-config']);
+  assert.equal(rev.input, `<file name="${diff}">\n+x\n\n</file>\n\nreview`);
+  assert.throws(() => headlessCommand('codex', 'x'), /unknown agent/);
+});
+
+test('claude: session lookup and pil orch', () => {
+  const home = mkdtempSync(join(tmpdir(), 'pil-claude-'));
+  const id = claudeSessionId('orch-1');
+  assert.equal(claudeSessionExists(id, home), false);
+  mkdirSync(join(home, 'projects', '-Users-me-app'), { recursive: true });
+  writeFileSync(join(home, 'projects', '-Users-me-app', `${id}.jsonl`), '');
+  assert.equal(claudeSessionExists(id, home), true);
+
+  assert.deepEqual(interactiveCommand('claude', { session: 'orch-1', readOnly: true, exists: () => true }),
+    { cmd: 'claude', args: ['--resume', id, '--tools', 'Read,Grep,Glob', '--strict-mcp-config'] });
+  assert.match(interactiveCommand('claude', { session: 'orch-1', exists: () => false }).error, /no session/);
+  assert.deepEqual(interactiveCommand('pi', { session: 'orch-1', readOnly: true, model: 'm' }).args, ['--session-id', 'orch-1', '--tools', 'read,grep,find,ls', '--no-mcp', '--model', 'm']);
+});

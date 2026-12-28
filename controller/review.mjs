@@ -1,8 +1,8 @@
-// Independent review: a second pi run, read-only tools only, judges the task's diff.
+// Independent review: a second agent run (pi or claude), read-only tools only, judges the task's diff.
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { LOG_DIR, PLAN_FILE, PLAN_MD, READ_ONLY_PI_ARGS, REVIEW_MODEL, liveFile } from './config.mjs';
-import { git, runPi } from './shell.mjs';
+import { LOG_DIR, PLAN_FILE, PLAN_MD, REVIEW_AGENT, REVIEW_MODEL, liveFile } from './config.mjs';
+import { git, runAgent } from './shell.mjs';
 import { fillPrompt, taskSection } from './prompt.mjs';
 import { say } from './say.mjs';
 
@@ -58,15 +58,17 @@ export async function review({ n, plan, task, newGate = null }) {
 
   const logFile = `${LOG_DIR}/iter-${n}.review.log`;
   say.dim(`review log: ${logFile}`);
-  const code = await runPi(prompt, logFile, {
+  const code = await runAgent(prompt, logFile, {
+    agent: REVIEW_AGENT,
     model: REVIEW_MODEL,
-    extra: [...READ_ONLY_PI_ARGS, `@${attached}`],
+    readOnly: true,
+    attach: [attached],
     live: { file: liveFile('reviewer'), title: `loop ${n} · ${task.id} · reviewer` },
   });
 
   undoReviewerEdits();
 
-  if (code !== 0) return { approve: false, issues: `reviewer pi exit ${code}` };
+  if (code !== 0) return { approve: false, issues: `reviewer ${REVIEW_AGENT} exit ${code}` };
   return parseVerdict(readFileSync(logFile, 'utf8'));
 }
 

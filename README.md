@@ -5,6 +5,7 @@ An outer loop that drives the [pi](https://github.com/badlogic/pi-mono) coding a
 ## Requirements
 - Node.js 24+
 - `pi` installed and logged in (`pi auth`; check with `pi --list-models`)
+- Optional: [Claude Code](https://claude.com/claude-code) (`claude`, logged in) to run the worker, reviewer or orchestrator on Claude instead (see [Claude Code as the agent](#claude-code-as-the-agent))
 - git (run `pil` inside a git repo)
 
 ## Install
@@ -90,6 +91,7 @@ pil --tmux                               # watch the agents work, a tmux pane ea
 pil --step                               # pause after each loop: inspect, then Enter
 pil --dry-run                            # print the next prompt, don't call pi
 pil --model sonnet --review-model gpt-5       # coder and reviewer models (any `pi --model` pattern)
+pil --agent claude                       # run the agents on Claude Code instead of pi (see below)
 pil --max-iters 3 --max-retries 3        # stop after 3 loops; 3 attempts per task
 pil --no-review                          # skip the reviewer
 pil --no-resume-retries                  # every retry in a fresh worker
@@ -137,6 +139,27 @@ These are guesses from the text, so check the summary `plan FILE` prints and fix
 6. **Log**: a row in the folder's `summary.tsv`.
 
 It stops when all tasks are done, at a manual task, when the same task fails `--max-retries` times (the last failure is printed), or when `--max-iters` is reached. If pil itself fails during a loop (a git error, a bug), it stops with a short message, keeps the worker's changes in a commit (`loop NN: T3 ERROR`), and writes the details to `logs/iter-NN.error.log`. That's not counted as the task failing: run `pil` again to retry. Other crashes go to `logs/crash-*.log`. It won't start with uncommitted changes outside `pil/` (it allows the `.gitignore` lines it adds).
+
+## Claude Code as the agent
+
+The worker, reviewer and orchestrator can each run on [Claude Code](https://claude.com/claude-code)'s headless mode (`claude -p`) instead of pi:
+
+```bash
+pil --agent claude                          # all three on Claude
+pil --agent claude --model sonnet           # with a model (claude --model: sonnet, opus, haiku or a full id)
+pil --review-agent claude --review-model opus   # pi builds, Claude reviews
+pil --orchestrator --orch-agent claude      # pi builds, Claude picks the tasks
+```
+
+In `pil/config.json`: `"agent": "claude"`, `"review": { "agent": "claude" }`, `"orchestrator": { "agent": "claude" }`. `--model` carries over only to agents of the same kind: with `--agent pi --model deepseek/... --review-agent claude`, the reviewer uses Claude's default model unless you give `--review-model`.
+
+What changes with Claude:
+- **Worker**: `claude -p --permission-mode bypassPermissions`. It edits and runs commands without asking, as pi does. Your Claude Code settings, `CLAUDE.md`, hooks and MCP servers apply, as they would in `claude`.
+- **Reviewer and orchestrator**: only `Read,Grep,Glob` (`--tools`), and no MCP servers (`--strict-mcp-config`). The diff goes in with the prompt, on stdin.
+- **Sessions**: Claude wants a UUID, so each pil session name (`w001-l07-…`, `orch-…`) maps to a fixed UUID. The banner shows it: `claude --resume <uuid>` opens the worker's session. Continuing the session after failed tests, the orchestrator's memory across runs, and `pil orch` all work as with pi.
+- **Compaction**: Claude compacts on its own; `--orch-compact-pct` and `--compact-ext` are pi-only.
+- **Live view**: pil renders Claude's `stream-json` events the same way: text, `▸ tool` lines, `↳` lines for subagents (the Agent tool). Each run's end line shows its cost.
+- `pil spec` and `pil plan` still run pi: their write guard is a pi extension. `--model` goes to them only with `--agent pi`.
 
 ## Watch the agents (`--tmux`)
 
@@ -220,7 +243,7 @@ In this repo:
 | File | Role |
 |---|---|
 | `loop.mjs` | Entry point: picks the command (Node, no dependencies) |
-| `controller/` | `run` loop, the other commands, plan (+ tests), config, git/pi/tests, review, orchestrator, live view of pi's events, tmux panes |
+| `controller/` | `run` loop, the other commands, plan (+ tests), config, git/tests/agents, review, orchestrator, agent command lines (`agents.mjs`: pi or Claude), live view of their events, tmux panes |
 | `prompts/` | Worker, reviewer, orchestrator, spec-writer and planner instructions. A project can override one in `pil/prompts/<name>` |
 | `examples/todo-api/plan.md` | Example spec + checklist (see below) |
 | `plan/` | Plans for changes to pi-loop itself, one file each |

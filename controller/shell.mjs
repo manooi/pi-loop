@@ -1,9 +1,10 @@
-// External commands: git, the test command, and the pi agent.
+// External commands: git, the test command, and the coding agents (pi, Claude Code).
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, writeFileSync } from 'node:fs';
 import { styleText } from 'node:util';
-import { createRenderer, lineSplitter, oneLine } from './live.mjs';
+import { headlessCommand, sessionLabel } from './agents.mjs';
+import { createClaudeRenderer, createRenderer, lineSplitter, oneLine } from './live.mjs';
 
 // Run git; return stdout (trailing newline removed). Throws if git fails.
 // Big buffer: a task's diff can be large (e.g. copied data files); the default 1 MB
@@ -42,51 +43,54 @@ export function runTests(gate, logFile, base) {
 let ECHO = process.env.PIL_TMUX_PANES !== '1';
 export const echoAgents = (on) => { ECHO = on; };
 
-// Run pi in JSON mode so what it does shows while it works: its text, thinking,
-// tool calls and subagents, rendered by live.mjs to the terminal and appended to
-// live.file (what a tmux pane, or `tail -f`, shows). logFile gets what print mode
-// gave: the final answer (the loop reads GATE / VERDICT / DECISION lines from it)
-// and pi's stderr. Resolves with an exit code like print mode's.
-//   model:   pi --model pattern ('' = pi's default)
-//   session: keep memory in this pi session id ('' = fresh, nothing saved)
-//   extra:   more pi args before the prompt (e.g. ['--tools', 'read', '@some.diff'])
-//   live:    { file, title, detail }: append the rendered run, under a title line
-export function runPi(prompt, logFile, { model = '', session = '', extra = [], live = null } = {}) {
-  const args = ['-p', '--mode', 'json', ...(session ? ['--session-id', session] : ['--no-session'])];
-  if (model) args.push('--model', model);
-  args.push(...extra, prompt);
+// Run a coding agent headless, in JSON mode, so what it does shows while it works:
+// its text, thinking, tool calls and subagents, rendered by live.mjs to the terminal
+// and appended to live.file (what a tmux pane, or `tail -f`, shows). logFile gets
+// what print mode gave: the final answer (the loop reads GATE / VERDICT / DECISION
+// lines from it) and the agent's stderr. Resolves with an exit code like print mode's.
+//   agent:    'pi' or 'claude' (agents.mjs)
+//   model:    the agent's --model ('' = its default)
+//   session:  keep memory in this session (a pil name; '' = fresh, nothing saved)
+//   readOnly: only read tools
+//   attach:   files sent with the prompt (pi's @file)
+//   piArgs:   more pi-only args (e.g. compaction)
+//   live:     { file, title, detail }: append the rendered run, under a title line
+export function runAgent(prompt, logFile, { agent = 'pi', model = '', session = '', readOnly = false, attach = [], piArgs = [], live = null } = {}) {
+  const { cmd, args, input } = headlessCommand(agent, prompt, { model, session, readOnly, attach, piArgs });
 
-  // Promise so caller can `await` pi's exit code.
+  // Promise so caller can `await` the agent's exit code.
   return new Promise((resolve) => {
     const liveLog = live?.file ? createWriteStream(live.file, { flags: 'a' }) : null;
     const show = (s) => { if (ECHO) process.stdout.write(s); liveLog?.write(s); };
     const started = Date.now();
-    if (live?.title) liveLog?.write(`\n${styleText(['cyan', 'bold'], `━━ ${live.title} ━━`)}${session ? styleText('dim', `  session ${session}`) : ''}\n${live.detail ? `${styleText('dim', oneLine(live.detail, 300))}\n` : ''}`);
+    if (live?.title) liveLog?.write(`\n${styleText(['cyan', 'bold'], `━━ ${live.title} ━━`)}${session ? styleText('dim', `  session ${sessionLabel(agent, session)}`) : ''}\n${live.detail ? `${styleText('dim', oneLine(live.detail, 300))}\n` : ''}`);
 
-    const view = createRenderer(show);
+    const view = (agent === 'claude' ? createClaudeRenderer : createRenderer)(show);
     const lines = lineSplitter((l) => view.feed(l));
     let stderr = '';
 
-    // stdin from terminal; stdout (JSONL) and stderr piped to us.
-    const child = spawn('pi', args, { stdio: ['inherit', 'pipe', 'pipe'] });
+    // stdin from the terminal, or the prompt (claude); stdout (JSONL) and stderr piped to us.
+    const child = spawn(cmd, args, { stdio: [input == null ? 'inherit' : 'pipe', 'pipe', 'pipe'] });
+    if (input != null) { child.stdin.on('error', () => {}); child.stdin.end(input); }   // EPIPE if it dies early: 'close' reports it
     child.stdout.setEncoding('utf8');   // decodes characters split across chunks
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => lines.push(chunk));
     child.stderr.on('data', (chunk) => { stderr += chunk; view.stderr(chunk); });
 
-    // pi failed to start (e.g. not installed). 'close' still fires after.
+    // The agent failed to start (e.g. not installed). 'close' still fires after.
     child.on('error', (err) => { stderr += `${err.message}\n`; view.stderr(`${err.message}\n`); });
 
-    // pi exited: write the answer to the log, then return the exit code (null = killed → 1).
+    // The agent exited: write the answer to the log, then return the exit code (null = killed → 1).
     child.on('close', (processCode) => {
       lines.end();
       const code = view.exitCode(processCode ?? 1);
       const secs = Math.round((Date.now() - started) / 1000);
-      const status = `${live?.title ?? 'pi'}: ${code === 0 ? 'done' : `failed (${processCode ? `exit ${processCode}` : view.error})`}, ${view.tools} tool calls, ${secs}s`;
+      const cost = view.cost != null ? `, $${view.cost.toFixed(2)}` : '';
+      const status = `${live?.title ?? agent}: ${code === 0 ? 'done' : `failed (${processCode ? `exit ${processCode}` : view.error})`}, ${view.tools} tool calls, ${secs}s${cost}`;
       const styled = styleText(code === 0 ? 'dim' : 'red', status);
       show(`${styled}\n`);
       if (!ECHO && live) console.log(styled);   // the loop's pane: one line per agent run
-      const answer = view.final + (view.error && view.error !== 'no answer' ? `\n\npi error: ${view.error}` : '');
+      const answer = view.final + (view.error && view.error !== 'no answer' ? `\n\n${agent} error: ${view.error}` : '');
       writeFileSync(logFile, `${answer.trimEnd()}\n${stderr ? `\n${stderr}` : ''}`);
       if (liveLog) liveLog.end(() => resolve(code)); else resolve(code);
     });
