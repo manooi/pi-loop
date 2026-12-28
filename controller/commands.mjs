@@ -1,12 +1,12 @@
-// The other commands: new, spec, plan, list, status, mark, orch, merge, init-config.
+// The other commands: new, spec, plan, list, status, mark, orch, merge, ship, init-config.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { styleText } from 'node:util';
 import {
-  ARGS, CALLER_CWD, CONFIG_FILE, HOME, JSON_OUT, LOG_DIR, MAIN_ROOT, ORCH_AGENT, ORCH_COMPACT_ARGS, ORCH_MODEL, PI_MODEL, SAVED_ORCH_SESSION, PLAN_FILE, PLAN_MD, PRINT, PROGRESS, REPLACE, ROOT, ROOT_FEATURE, SPEC_FILE, STATE, WORK, WORK_DIR, WORK_FLAG,
-  die, configText, ensureState, features, gitignoreChangeIsOurs, listWorks, newWork, requireWork, setWork, slugify,
+  ARGS, CALLER_CWD, CONFIG_FILE, DOCS, DOC_COMMIT, HOME, JSON_OUT, LOG_DIR, MAIN_ROOT, ORCH_AGENT, ORCH_COMPACT_ARGS, ORCH_MODEL, PI_MODEL, SAVED_ORCH_SESSION, PLAN_FILE, PLAN_MD, PRINT, PROGRESS, REPLACE, ROOT, ROOT_FEATURE, SPEC_FILE, STATE, STYLE, WORK, WORK_DIR, WORK_FLAG,
+  die, configText, ensureState, features, gitignoreChangeIsOurs, isWorkPath, listWorks, newWork, requireWork, setWork, slugify, untrackWork,
 } from './config.mjs';
 import { KINDS, TESTS, draftOf, findTask, importMarkdown, loadPlan, openTasks, renderPlan, tasksFromDraft, tasksFromPlanner } from './plan.mjs';
 import { markDone, readPlan, specPath, writePlan } from './store.mjs';
@@ -14,10 +14,12 @@ import { fillPrompt } from './prompt.mjs';
 import { interactiveCommand, sessionLabel } from './agents.mjs';
 import { dirtyFiles, git, runAgent, statusPath } from './shell.mjs';
 import { say } from './say.mjs';
-import { emit, readEvents } from './events.mjs';
+import { emit, readEvents, setEventTarget } from './events.mjs';
 import { isLocked } from './lock.mjs';
 import { featureStage, nextWorkName, pickWork, workNumber } from './work.mjs';
-import { createWorktree, gitIn, mergeFeature, worktreeFeature } from './worktree.mjs';
+import { branchOf, createWorktree, gitIn, mergeFeature, worktreeFeature } from './worktree.mjs';
+import { alreadyRebuilt, rawTag, shipBranch } from './ship.mjs';
+import { writeDocs } from './docs.mjs';
 
 // A stage (spec, plan) failed after its stage_start: say so in the events, then stop.
 function stageDie(stage, msg) {
@@ -200,19 +202,21 @@ function gateNote(plan) {
 
 // ── plan FILE ───────────────────────────────────────────────────────
 // A markdown checklist becomes the plan, in a new work folder pil/NNN-<file name>/.
-// The file moves there as spec.md (git mv if tracked; copied if outside the repo),
-// so each feature's spec, plan and notes live together. Its boxes get ticked as
-// tasks pass. A work folder's own spec.md is read again in place (needs --replace).
+// The file is copied there as spec.md (pil's own copy, git-ignored like the folder).
+// The plan's source stays the original, repo-relative, so its boxes get ticked in the
+// project's own file as tasks pass and ship with the code. A file outside the repo:
+// the copy is the source. A work folder's own spec.md is read again in place (needs --replace).
 function planFromFile() {
   const [file, ...extra] = ARGS;
   if (extra.length) die('Usage: pil plan [FILE | adjust]');
   const abs = resolve(CALLER_CWD, file);
   if (!existsSync(abs)) die(`${abs} not found`);
-  const tasks = importMarkdown(readFileSync(abs, 'utf8'));
+  const text = readFileSync(abs, 'utf8');
+  const tasks = importMarkdown(text);
   if (!tasks.length) die(`No "- [ ]" checkboxes found in ${file}.`);
 
-  const rel = relative(ROOT, abs);
-  const inRepo = !rel.startsWith('..') && !isAbsolute(rel);
+  const inRepo = repoPath(abs, text);
+  const rel = inRepo ?? relative(ROOT, abs);
   const own = rel.match(new RegExp(`^${STATE}/([^/]+)/spec\\.md$`));
   if (own && listWorks().includes(own[1])) {
     setWork(own[1]);
@@ -225,14 +229,11 @@ function planFromFile() {
       if (WORK_FLAG) die('pil plan FILE starts a new work folder: leave out --work.');
       newWork(slugify(basename(abs).replace(/\.[^.]+$/, '')));
     }
-    const tracked = inRepo && spawnSync('git', ['ls-files', '--error-unmatch', rel], { stdio: 'ignore' }).status === 0;
-    if (tracked) git('mv', rel, SPEC_FILE);
-    else if (inRepo) renameSync(abs, SPEC_FILE);
-    else copyFileSync(abs, SPEC_FILE);
-    say.dim(`${file} ${inRepo ? 'moved' : 'copied'} to ${SPEC_FILE}`);
+    copyFileSync(abs, SPEC_FILE);
+    say.dim(`${file} copied to ${SPEC_FILE}${inRepo ? ` (its boxes get ticked in ${inRepo})` : ''}`);
   }
 
-  const plan = { source: SPEC_FILE, gate: loadPlan(PLAN_FILE)?.gate ?? null, tasks };
+  const plan = { source: own ? SPEC_FILE : inRepo ?? SPEC_FILE, gate: loadPlan(PLAN_FILE)?.gate ?? null, tasks };
   emit('stage_start', { stage: 'plan', mode: 'file' });
   writePlan(plan);
   planSaved(plan);
@@ -242,6 +243,18 @@ function planFromFile() {
   say.ok(`${WORK}: ${tasks.length} tasks (${n((t) => t.status === 'done')} already done, ${n((t) => t.tests === 'red-ok')} red-ok, ${n((t) => t.kind === 'manual')} manual).`);
   say.dim('red-ok/manual are guesses from the text — fix any with `pil mark ID STATE`.');
   gateNote(plan);
+}
+
+// abs as a path in ROOT (repo-relative), or null if it's outside. Run from the main
+// checkout for a worktree feature (pil -w N plan FILE), a file of the main checkout
+// counts when the worktree has the same file (committed before pil new).
+function repoPath(abs, text) {
+  const inside = (root) => { const r = relative(root, abs); return r && !r.startsWith('..') && !isAbsolute(r) ? r : null; };
+  const here = inside(ROOT);
+  if (here || ROOT === MAIN_ROOT) return here;
+  const there = inside(MAIN_ROOT);
+  const twin = there && join(ROOT, there);
+  return twin && existsSync(twin) && readFileSync(twin, 'utf8') === text ? there : null;
 }
 
 // ── list ────────────────────────────────────────────────────────────
@@ -311,7 +324,7 @@ export function mark() {
 
   if (state === 'done') markDone(plan, task);
   else {
-    if (state === 'open') task.status = 'open';
+    if (state === 'open') { task.status = 'open'; delete task.passCommit; delete task.commit; }   // not shipped as done
     if (KINDS.includes(state)) task.kind = state;
     if (TESTS.includes(state)) task.tests = state;
     writePlan(plan);
@@ -351,8 +364,9 @@ export function initConfig() {
 
 // ── new ─────────────────────────────────────────────────────────────
 // A feature in its own worktree: .pil-worktrees/NNN-slug/ on the branch pil/NNN-slug,
-// made from the main checkout's HEAD. Its empty pil/NNN-slug/ (and pil's .gitignore
-// lines) are committed on that branch, so the worktree starts clean. Prints the name
+// made from the main checkout's HEAD. Its pil/NNN-slug/ is git-ignored; the branch's
+// first commit holds pil's .gitignore lines (or nothing), so the worktree starts
+// clean and the branch has its own start. Prints the name
 // alone on stdout (scripts read it); the hints go to stderr.
 export function newFeature() {
   const idea = ARGS.join(' ').trim();
@@ -360,27 +374,27 @@ export function newFeature() {
   const name = nextWorkName(listWorks(), slugify(idea));
   const made = createWorktree(MAIN_ROOT, name);
   if (made.error) die(`pil new: ${made.error}`);
-  const dir = join(made.path, STATE, name);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, '.gitkeep'), '');
+  mkdirSync(join(made.path, STATE, name), { recursive: true });
   ensureState(made.path);
-  gitIn(made.path, 'add', '--', `${STATE}/${name}/.gitkeep`, '.gitignore');
-  // --no-verify: only pil's own files; a hook that runs the tests has nothing to check yet.
-  const commit = gitIn(made.path, 'commit', '-q', '--no-verify', '-m', `${name.slice(0, name.indexOf('-'))} start: ${idea}`);
+  untrackWork(made.path, { quiet: true });   // folders an older version committed: removed in this commit
+  gitIn(made.path, 'add', '--', '.gitignore');
+  // --no-verify: only pil's own lines; a hook that runs the tests has nothing to check yet.
+  const commit = gitIn(made.path, 'commit', '-q', '--no-verify', '--allow-empty', '-m', `${name.slice(0, name.indexOf('-'))} start: ${idea}`);
   console.log(name);
   const hint = (m) => console.error(styleText('dim', m));
-  if (!commit.ok) hint(`(could not commit the empty folder on its branch: ${commit.err.split('\n')[0]})`);
+  if (!commit.ok) hint(`(could not make the start commit on its branch: ${commit.err.split('\n')[0]})`);
   hint(`worktree: ${made.path}  branch: pil/${name}`);
   hint(`next: pil -w ${workNumber(name)} spec "${idea.replace(/"/g, '\\"')}"`);
 }
 
 // ── merge ───────────────────────────────────────────────────────────
 // Merge a worktree feature into the main checkout's branch, then remove its worktree
-// and branch (worktree.mjs mergeFeature). Never pushes. Its git-ignored run output
-// (logs, events, summary) is copied to the main checkout's pil/NNN-slug/ first.
-export function merge() {
+// and branch (worktree.mjs mergeFeature). Never pushes. In the worktree first: the
+// docs step, then the history rebuilt to clean commits (shipFeature). Its work folder
+// (git-ignored) is copied to the main checkout's pil/NNN-slug/.
+export async function merge() {
   const [arg, ...extra] = ARGS;
-  if (!arg || extra.length) die('Usage: pil merge NUM');
+  if (!arg || extra.length) die('Usage: pil merge NUM [--style tasks|squash|raw] [--doc-commit last|separate] [--no-docs]');
   if (ROOT !== MAIN_ROOT) die(`pil merge runs in the main checkout (${MAIN_ROOT}), not in a worktree.`);
   const wts = features().filter((f) => f.worktree);
   const picked = pickWork(wts.map((f) => ({ name: f.name, open: false })), arg);
@@ -390,17 +404,94 @@ export function merge() {
   if (lock) die(`${f.name} is running (pid ${lock.pid} since ${lock.started}). Merge it when the run stops.`);
   const ourIgnore = (l) => statusPath(l) === '.gitignore' && gitignoreChangeIsOurs();
   const dirty = dirtyFiles();
-  const others = dirty.filter((l) => !ourIgnore(l));
+  const others = dirty.filter((l) => !ourIgnore(l) && !isWorkPath(statusPath(l)));
   if (others.length) die(`The main checkout has uncommitted changes (commit or stash them first):\n${others.map((l) => `  ${l}`).join('\n')}`);
+  const wtDirty = gitIn(f.root, 'status', '--porcelain').out.split('\n').filter(Boolean);
+  if (wtDirty.length) die(`${f.name}'s worktree has uncommitted changes (commit or drop them first):\n${wtDirty.map((l) => `  ${l}`).join('\n')}`);
   // pil's own uncommitted .gitignore lines: set aside, since the branch may change
   // .gitignore too (git would refuse to merge over them). ensureState adds them back.
-  if (dirty.length) {
+  if (dirty.some(ourIgnore)) {
     if (gitIn(ROOT, 'ls-files', '--error-unmatch', '.gitignore').ok) git('checkout', '--', '.gitignore');
     else rmSync('.gitignore');
   }
-  const r = mergeFeature(MAIN_ROOT, f.name, { state: STATE, keep: ['logs', 'summary.tsv', 'state.json'] });
+  const into = gitIn(MAIN_ROOT, 'symbolic-ref', '--short', '-q', 'HEAD').out;
+  const base = into && gitIn(MAIN_ROOT, 'merge-base', into, branchOf(f.name)).out;
+  if (!base) die(`pil merge: ${branchOf(f.name)} has no common commit with ${into || 'the main checkout (detached HEAD)'}.`);
+
+  setEventTarget(f.dir, f.name);   // the feature's events, copied over with its folder
+  const shipped = await shipFeature({ root: f.root, name: f.name, dir: f.dir, base });
+  if (!shipped.ok) { ensureState(); die(`✘ pil merge ${f.name}: ${shipped.error}`); }
+  const r = mergeFeature(MAIN_ROOT, f.name, { state: STATE });
   ensureState();
   for (const line of r.did) say.ok(line);
   if (!r.ok) die(`✘ pil merge ${f.name}: ${r.error}`);
   say.dim('Nothing was pushed.');
+}
+
+// ── ship ────────────────────────────────────────────────────────────
+// pil merge's rebuild for a plain checkout (no worktree): the current branch's
+// history since the feature's first task becomes one commit per task. Refuses when
+// that history is on a remote (rewriting it would need a force push), on a dirty
+// tree, and while the folder's loop runs.
+export async function ship() {
+  if (ARGS.length) die('Usage: pil ship [--style tasks|squash|raw] [--doc-commit last|separate] [--no-docs]');
+  if (ROOT_FEATURE) die(`${ROOT_FEATURE} has its own worktree: ship it with pil merge ${workNumber(ROOT_FEATURE)}, from the main checkout.`);
+  const plan = readPlan();
+  const lock = isLocked(WORK_DIR);
+  if (lock) die(`${WORK} is running (pid ${lock.pid} since ${lock.started}). Ship it when the run stops.`);
+  if (!gitIn(ROOT, 'symbolic-ref', '-q', 'HEAD').ok) die('pil ship: detached HEAD. Check out the feature\'s branch first.');
+  const dirty = dirtyFiles().filter((l) => !isWorkPath(statusPath(l)));
+  if (dirty.length) die(`Uncommitted changes (commit or stash them first):\n${dirty.map((l) => `  ${l}`).join('\n')}`);
+  const base = earliestBase(plan.tasks.map((t) => t.base).filter(Boolean));
+  if (!base) die(`${WORK} has no loop history to ship yet (no task has started).`);
+  const first = gitIn(ROOT, 'rev-list', '--reverse', `${base}..HEAD`).out.split('\n')[0];
+  const pushed = STYLE !== 'raw' && first && gitIn(ROOT, 'branch', '-r', '--contains', first).out.trim();
+  if (pushed) die(`pil ship: the loop's commits are on a remote already (${pushed.split('\n').map((b) => b.trim()).join(', ')}). Rewriting them would need a force push, so pil leaves them as they are (--style raw ships them unchanged).`);
+  const r = await shipFeature({ root: ROOT, name: WORK, dir: join(ROOT, WORK_DIR), base, plan });
+  if (!r.ok) die(`✘ pil ship ${WORK}: ${r.error}`);
+  say.dim('Nothing was pushed.');
+}
+
+// Of the tasks' bases, the one the others descend from (the first task's).
+function earliestBase(bases) {
+  const shas = [...new Set(bases)].filter((b) => gitIn(ROOT, 'merge-base', '--is-ancestor', b, 'HEAD').ok);
+  return shas.find((b) => shas.every((o) => gitIn(ROOT, 'merge-base', '--is-ancestor', b, o).ok)) ?? null;
+}
+
+// The docs step, then the history base..HEAD of the branch checked out in root
+// rebuilt (--style) and the branch moved to it; the gate runs on the new tip.
+// → { ok } or { ok: false, error }.
+async function shipFeature({ root, name, dir, base, plan = loadPlan(join(dir, 'plan.json')) }) {
+  if (!plan) return { ok: false, error: `no plan in ${dir}` };
+  if (DOCS) {
+    const docs = await writeDocs({ root, work: name, dir, plan });   // Part 2: commits the docs on the branch
+    if (docs.files.length) say.ok(`docs: ${docs.files.join(', ')}`);
+  }
+  if (STYLE !== 'raw' && alreadyRebuilt(root, base, plan.tasks)) {
+    say.dim(`${branchOf(name)} has no loop commits since ${base.slice(0, 7)}: rebuilt already, kept as it is`);
+    return { ok: true };
+  }
+  const tag = rawTag(name);
+  mkdirSync(join(dir, 'logs'), { recursive: true });
+  const r = shipBranch(root, {
+    base, tasks: plan.tasks, style: STYLE, doc: DOC_COMMIT, tag, title: featureTitle(plan, dir, name),
+    gate: plan.gate, logFile: join(dir, 'logs', 'ship.test.log'),
+  });
+  if (!r.ok) return r;
+  if (STYLE === 'raw') say.dim('--style raw: the loop\'s commits ship as they are');
+  else {
+    for (const c of r.commits) say.ok(`${c.sha.slice(0, 7)} ${c.subject}`);
+    if (r.skipped.length) say.dim(`no change of their own, no commit: ${r.skipped.join(', ')}`);
+    say.dim(`the loop's commits: tag ${tag} (${r.old.slice(0, 7)}), not pushed`);
+  }
+  emit('shipped', { style: STYLE, commits: r.commits.length, tag: r.tag });
+  return { ok: true };
+}
+
+// squash's subject: the spec's first heading, else the folder's slug in words.
+function featureTitle(plan, dir, name) {
+  const spec = [plan.source && join(dir, '..', '..', plan.source), join(dir, 'spec.md')].find((p) => p && existsSync(p));
+  const heading = spec && readFileSync(spec, 'utf8').match(/^#\s+(.+?)\s*$/m)?.[1];
+  const slug = name.replace(/^\d+-/, '').replace(/-/g, ' ');
+  return (heading ?? slug).replace(/^(Plan|Spec|Feature):\s*/i, '').replace(/^./, (c) => c.toUpperCase());
 }

@@ -4,7 +4,7 @@
 // imports, so tests can use it on a temp repo.
 
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { WORK_RE, workNumber } from './work.mjs';
 
@@ -74,16 +74,47 @@ export function createWorktree(main, name) {
   return r.ok ? { path } : { error: `git worktree add failed: ${r.err}` };
 }
 
+// Work folders git still tracks (older versions committed them): out of the index,
+// the files stay on disk. → { names: [folder names], error? }.
+export function untrackWorkFolders(cwd, state = 'pil') {
+  const r = gitIn(cwd, 'ls-files', '-z', '--', `${state}/`);
+  if (!r.ok) return { names: [] };
+  const names = [...new Set(r.out.split('\0').map((p) => p.split('/')[1]).filter((n) => n && WORK_RE.test(n)))];
+  if (!names.length) return { names };
+  const rm = gitIn(cwd, 'rm', '-r', '-q', '--cached', '--', ...names.map((n) => `${state}/${n}/`));
+  return rm.ok ? { names } : { names: [], error: rm.err };
+}
+
+// Work folders the main checkout's HEAD still has but its index doesn't (untracked
+// by untrackWorkFolders, not committed yet). A merge whose commits remove them would
+// delete them from disk: git treats them as untracked or ignored files. Move them
+// aside while it runs. → a function that puts them back.
+function holdWorkFolders(main, state) {
+  const names = (rev) => new Set(gitIn(main, 'ls-tree', '-r', '-z', '--name-only', rev, '--', `${state}/`).out.split('\0').map((p) => p.split('/')[1]).filter((n) => n && WORK_RE.test(n)));
+  const indexed = new Set(gitIn(main, 'ls-files', '-z', '--', `${state}/`).out.split('\0').map((p) => p.split('/')[1]));
+  const held = [...names('HEAD')].filter((n) => !indexed.has(n) && existsSync(join(main, state, n))).map((n) => {
+    const aside = join(main, WORKTREES, `.held-${n}`);
+    rmSync(aside, { recursive: true, force: true });
+    renameSync(join(main, state, n), aside);
+    return [aside, join(main, state, n)];
+  });
+  return () => {
+    for (const [aside, home] of held) {
+      if (existsSync(home)) { cpSync(aside, home, { recursive: true }); rmSync(aside, { recursive: true, force: true }); } else renameSync(aside, home);
+    }
+  };
+}
+
 const dirty = (cwd) => gitIn(cwd, 'status', '--porcelain').out.split('\n').filter(Boolean);
 
 // Merge feature `name` into the main checkout's current branch, then remove its
 // worktree and branch. Never pushes. The caller checks the lock and that the main
 // checkout is clean. ff-only when main hasn't moved; otherwise the feature is rebased
 // onto main inside its worktree first (a conflict aborts the rebase: nothing changed).
-//   keep: files in the feature's pil folder to copy to the main checkout's before the
-//         worktree goes (git-ignored run output: logs/, summary.tsv, state.json)
+// The feature's work folder (git-ignored: spec, plan, notes, logs) is copied to the
+// main checkout's pil/<name>/ before the worktree goes.
 // → { ok: true, did: [lines] } or { ok: false, error, did }.
-export function mergeFeature(main, name, { state = 'pil', keep = [] } = {}) {
+export function mergeFeature(main, name, { state = 'pil' } = {}) {
   const wt = worktreePath(main, name);
   const branch = branchOf(name);
   const did = [];
@@ -105,18 +136,15 @@ export function mergeFeature(main, name, { state = 'pil', keep = [] } = {}) {
     }
     did.push(`rebased ${branch} onto ${into}`);
   }
+  const putBack = holdWorkFolders(main, state);
   const ff = gitIn(main, 'merge', '-q', '--ff-only', branch);
+  putBack();
   if (!ff.ok) return fail(`git merge --ff-only ${branch} failed: ${ff.err}`);
   did.push(`fast-forwarded ${into} to ${branch} (${gitIn(main, 'rev-parse', '--short', 'HEAD').out})`);
 
   const from = join(wt, state, name);
-  const to = join(main, state, name);
-  for (const f of keep) {
-    if (!existsSync(join(from, f))) continue;
-    mkdirSync(to, { recursive: true });
-    cpSync(join(from, f), join(to, f), { recursive: true });
-  }
-  // --force: the git-ignored run output (logs/) would stop a plain remove; it was copied above.
+  if (existsSync(from)) cpSync(from, join(main, state, name), { recursive: true });
+  // --force: the git-ignored work folder would stop a plain remove; it was copied above.
   const rm = gitIn(main, 'worktree', 'remove', '--force', wt);
   if (!rm.ok) return fail(`merged, but git worktree remove failed: ${rm.err}`);
   did.push(`removed worktree ${wt}`);

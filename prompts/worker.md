@@ -17,6 +17,14 @@ Do ONLY the task assigned below. Do not start other tasks.
    - Files: <changed files>
    - Notes: <decisions / gotchas the next iteration should know>
    ```
-5. Do NOT run git commands. Do NOT edit `{plan}` or `{planJson}`, and do not tick or change checkboxes in `{spec}`: the loop marks the task done after the tests and an independent review pass, then commits. Edit the spec's text only if the task asks you to.
+5. Do NOT run git commands (reading the log, `git log`, is fine). Do NOT edit `{plan}` or `{planJson}`, and do not tick or change checkboxes in `{spec}`: the loop marks the task done after the tests and an independent review pass, then commits. Edit the spec's text only if the task asks you to.
 
 If you cannot finish (blocked), write the reason in `{progress}` under `## <task id> — BLOCKED` and stop.
+
+## End of your answer
+End your final answer with the commit message for this task (the loop uses it when the work ships):
+```
+COMMIT: <subject: imperative, at most 72 characters, in this repo's style (see `git log --oneline -15`)>
+<optional body: 1-3 lines on why, wrapped at 72>
+```
+Leave a blank line after the body. If a `GATE:` line is asked for, it comes after this block, as the very last line.

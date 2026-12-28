@@ -1,7 +1,7 @@
 // Command line + per-project config + paths.
 // Run from inside any git repo: the repo root is the project, and pil's files live
-// in <root>/pil/. The spec, plan, progress notes and config are committed with the
-// project; logs and local state are listed in the project's .gitignore (IGNORED).
+// in <root>/pil/. The work folders (spec, plan, notes, logs) are pil's own and
+// git-ignored (IGNORED); config.json and prompts/ are committed with the project.
 // Option value: flag, else pil/config.json, else default.
 
 import { spawnSync } from 'node:child_process';
@@ -11,14 +11,16 @@ import { parseArgs } from 'node:util';
 import { AGENTS, readOnlyArgs } from './agents.mjs';
 import { loadPlan, savePlan } from './plan.mjs';
 import { WORK_RE, nextWorkName, pickWork, slugify, workNumber } from './work.mjs';
-import { WORKTREES, listFeatures, mainRoot, worktreeFeature } from './worktree.mjs';
+import { WORKTREES, listFeatures, mainRoot, untrackWorkFolders, worktreeFeature } from './worktree.mjs';
+import { DOC_COMMITS, STYLES } from './ship.mjs';
 import { setEventTarget } from './events.mjs';
 export { slugify };
 
 export const USAGE = `Usage: pil [command] [options]
 
-Each spec + plan gets its own folder, pil/NNN-name/ (e.g. pil/003-csv-export/), committed
-with the project. Commands use the newest folder with open tasks; --work picks another.
+Each spec + plan gets its own folder, pil/NNN-name/ (e.g. pil/003-csv-export/): pil's
+own notes, git-ignored. What ships is the code, one clean commit per task (pil merge,
+pil ship). Commands use the newest folder with open tasks; --work picks another.
 A feature made with \`pil new\` gets its own git worktree, .pil-worktrees/NNN-name/ on the
 branch pil/NNN-name; --work NUM runs any command there.
 
@@ -29,8 +31,9 @@ Commands:
                        HEAD); prints its name. Then: pil -w NUM spec "<idea>"
   spec "<idea>"        new folder; pi writes its spec.md (interactive; --print: no questions).
                        No idea: improve the current folder's spec
-  plan FILE            new folder from your markdown checklist: FILE moves in as spec.md,
-                       its "- [ ]" boxes are the tasks (ticked there as tasks pass)
+  plan FILE            new folder from your markdown checklist: FILE is copied in as
+                       spec.md, its "- [ ]" boxes are the tasks (ticked in FILE itself
+                       as tasks pass, so the ticks ship with the code)
   plan                 plan the folder's spec.md with pi, interactively: it shows the
                        tasks, you say what to change, exit pi to save. Run again to
                        refine (done tasks stay done). --replace: start over.
@@ -40,9 +43,12 @@ Commands:
   list                 all features (main checkout and worktrees): stage, branch, tasks
                        --json: one object per feature (for scripts)
   status               show the plan and last failures (--json: the feature + its tasks)
-  merge NUM            merge a worktree feature into the main checkout's branch (ff, else
-                       rebase it first; stops on a conflict), remove its worktree and
-                       branch. Never pushes. Run it in the main checkout, clean
+  merge NUM            merge a worktree feature into the main checkout's branch: its
+                       history rebuilt to one commit per task first (--style), then ff,
+                       else rebase it first (stops on a conflict); removes its worktree
+                       and branch. Never pushes. Run it in the main checkout, clean
+  ship                 the same rebuild for the current branch of a plain checkout
+                       (no worktree): one commit per task. Refuses pushed history
   orch                 open the folder's orchestrator session (pi or claude), to ask it
                        things or steer it (not while pil runs in this folder)
   mark ID STATE        STATE: done | open | manual | code | red-ok | green
@@ -84,6 +90,14 @@ Run options:
   --dry-run            print the next prompt, don't run pi
   -h, --help           show this help
 
+Merge and ship options:
+  --style S            tasks: one commit per task, the worker's message (default)
+                       squash: one commit for the feature; raw: the loop's commits as is
+                       The loop's commits stay in the tag pil/NNN-name-raw (not pushed)
+  --doc-commit D       changes after the last task (docs, hand edits): last = in the
+                       last task's commit (default), separate = their own commit
+  --no-docs            skip the docs step
+
 Defaults for run options can go in pil/config.json (pil init-config writes
 them all, with comments):
   { "model": "sonnet", "orchestrator": { "enabled": true } }
@@ -121,6 +135,9 @@ const OPTIONS = {
   events:         { type: 'boolean' },   // dash
   'status-line':  { type: 'boolean' },   // dash
   feature:        { type: 'boolean' },   // dash --feature: one feature's status pane
+  style:          { type: 'string' },    // merge, ship
+  'doc-commit':   { type: 'string' },    // merge, ship
+  docs:           { type: 'boolean' },   // merge, ship: --no-docs turns it off
   work:           { type: 'string', short: 'w' },   // which work folder
   help:           { type: 'boolean', short: 'h' },
 };
@@ -128,8 +145,9 @@ const DEFAULTS = {
   'max-iters': 12, 'max-retries': 2, 'max-parallel': 2, agent: 'pi', model: '', review: true, 'resume-retries': true,
   orchestrator: false,
   'allow-dirty': false, step: false, 'dry-run': false, tmux: false,
+  style: 'tasks', 'doc-commit': 'last', docs: true,
 };
-const COMMANDS = ['run', 'new', 'spec', 'plan', 'list', 'status', 'mark', 'orch', 'merge', 'up', 'lead', 'pane', 'dash', 'init-config'];
+const COMMANDS = ['run', 'new', 'spec', 'plan', 'list', 'status', 'mark', 'orch', 'merge', 'ship', 'up', 'lead', 'pane', 'dash', 'init-config'];
 
 export function die(msg, usage = false) { console.error(usage ? `${msg}\n\n${USAGE}` : msg); process.exit(1); }
 
@@ -193,9 +211,12 @@ process.chdir(ROOT);   // every path below is relative to the project root
 export const ROOT_FEATURE = worktreeFeature(MAIN_ROOT, ROOT);
 
 export const CONFIG_FILE = `${STATE}/config.json`;    // shared by every work folder
-// Not committed: run output and this machine's state. Kept in the project's .gitignore.
-export const IGNORED     = [`${STATE}/*/logs/`, `${STATE}/*/summary.tsv`, `${STATE}/*/state.json`, `${WORKTREES}/`];
-const IGNORE_HEADER      = '# pil: run logs and local state';
+// Not committed: the work folders (pil's own notes and run output) and the worktrees.
+// pil/*/ would hide pil/prompts/ too: that one stays tracked. The older lines stay:
+// harmless, and older branches have them. Kept in the project's .gitignore.
+export const IGNORED     = [`${STATE}/*/logs/`, `${STATE}/*/summary.tsv`, `${STATE}/*/state.json`, `${WORKTREES}/`, `${STATE}/*/`, `!${STATE}/prompts/`];
+const IGNORE_HEADER      = '# pil: work folders, run logs and local state';
+const OLD_HEADERS        = ['# pil: run logs and local state'];
 const OLD_STATE          = '.pi-loop';   // where an older version kept everything (git-ignored)
 
 // One folder per spec + plan: pil/NNN-slug/ (see work.mjs). These paths point
@@ -260,9 +281,22 @@ export function gitignoreChangeIsOurs() {
   const before = (head.status === 0 ? head.stdout : '').trimEnd();
   const now = existsSync('.gitignore') ? readFileSync('.gitignore', 'utf8') : '';
   if (!now.startsWith(before)) return false;
-  const ours = new Set([...IGNORED, IGNORE_HEADER, '']);
+  const ours = new Set([...IGNORED, IGNORE_HEADER, ...OLD_HEADERS, '']);
   return now.slice(before.length).split('\n').every((l) => ours.has(l.trim()));
 }
+
+// Older versions committed the work folders. Take them out of git's index, once
+// (the files stay on disk, now git-ignored); the next loop commit or merge carries
+// the removal. dir: the checkout (default: ROOT).
+export function untrackWork(dir = '.', { quiet = false } = {}) {
+  const r = untrackWorkFolders(dir, STATE);
+  if (r.names.length && !quiet) console.error(`pil: work folders are internal now (git-ignored): took ${r.names.map((n) => `${STATE}/${n}/`).join(', ')} out of git (the files stay; the next commit removes them from the repo)`);
+  if (r.error) console.error(`pil: could not untrack the work folders: ${r.error}`);
+}
+
+// A status line for a work folder (git-ignored now): only a staged removal from
+// untrackWork can show up. Never the user's.
+export const isWorkPath = (path) => path.startsWith(`${STATE}/`) && WORK_RE.test(path.split('/')[1] ?? '');
 
 // An older version kept one spec + plan in .pi-loop/ (all git-ignored). Move it,
 // once, into pil/001-<name>/; config.json and prompts/ go to pil/.
@@ -286,7 +320,7 @@ function migrateOldState() {
     if (own) plan.source = `${dir}/spec.md`;
     savePlan(`${dir}/plan.json`, plan, `${dir}/plan.md`);
   }
-  console.log(`pil: moved ${OLD_STATE}/ to ${dir}/ (config.json, prompts/ to ${STATE}/). Commit ${STATE}/; logs are git-ignored.`);
+  console.log(`pil: moved ${OLD_STATE}/ to ${dir}/ (config.json, prompts/ to ${STATE}/). Commit ${STATE}/config.json and ${STATE}/prompts/ if any; work folders are git-ignored.`);
 }
 migrateOldState();   // before config.json is read
 
@@ -336,6 +370,8 @@ const CONFIG = [
   ['step',             'step',                     'Pause after every loop.'],
   ['tmux',             'tmux',                     'Run in tmux with a pane per agent (orchestrator, worker and its subagents, reviewer) to watch them work.'],
   ['dry-run',          'dry-run',                  'Print the next prompt and stop; don\'t run pi.'],
+  ['style',            'merge.style',              'What pil merge / pil ship make of the feature\'s history: "tasks" one commit per task with the worker\'s message, "squash" one commit, "raw" the loop\'s own commits.'],
+  ['doc-commit',       'merge.doc-commit',         'Changes after the last task (docs, hand edits): "last" goes into the last task\'s commit, "separate" gets its own.'],
   ['review',           'review.enabled',           'Run the read-only reviewer after the tests pass.'],
   ['review-agent',     'review.agent',             'What runs the reviewer: "pi" or "claude" (null = same as agent).'],
   ['review-model',     'review.model',             'Model for the reviewer (null = model, if the reviewer runs on the same agent; else its default).'],
@@ -348,7 +384,7 @@ const CONFIG = [
     + 'Count restarts each pil run. Suggested: null normally (compaction caps context);\n'
     + '10-20 if it drifts on a long plan (repeats old advice, mixes up tasks). 1 = no memory: turn it off instead.'],
 ];
-const GROUPS = { review: 'The reviewer: checks each task\'s diff, read-only.', orchestrator: 'The orchestrator (see README).' };
+const GROUPS = { merge: 'pil merge and pil ship: the history that lands.', review: 'The reviewer: checks each task\'s diff, read-only.', orchestrator: 'The orchestrator (see README).' };
 const NUMBERS = ['max-iters', 'max-retries', 'max-parallel', 'orch-compact-pct', 'orch-max-calls'];
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -441,6 +477,14 @@ export const SAY          = flags.say ?? null;          // lead --say
 export const DASH_EVENTS  = flags.events ?? false;      // dash --events
 export const STATUS_LINE  = flags['status-line'] ?? false;   // dash --status-line
 export const DASH_FEATURE = flags.feature ?? false;          // dash --feature (with -w N)
+function choiceOpt(name, choices) {
+  const v = opt(name);
+  if (!choices.includes(v)) die(`--${name} must be ${choices.join(', ')}${where(name)}`, flags[name] !== undefined);
+  return v;
+}
+export const STYLE        = choiceOpt('style', STYLES);             // merge, ship
+export const DOC_COMMIT   = choiceOpt('doc-commit', DOC_COMMITS);   // merge, ship
+export const DOCS         = flags.docs ?? true;                     // merge, ship: --no-docs
 
 if (PICKED.name) setWork(PICKED.name);   // picked above, before ROOT
 

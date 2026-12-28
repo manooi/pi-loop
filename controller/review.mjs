@@ -1,7 +1,7 @@
 // Independent review: a second agent run (pi or claude), read-only tools only, judges the task's diff.
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { LOG_DIR, PLAN_FILE, PLAN_MD, REVIEW_AGENT, REVIEW_MODEL, liveFile } from './config.mjs';
+import { LOG_DIR, REVIEW_AGENT, STATE, REVIEW_MODEL, liveFile } from './config.mjs';
 import { git, runAgent } from './shell.mjs';
 import { fillPrompt, taskSection } from './prompt.mjs';
 import { say } from './say.mjs';
@@ -43,8 +43,9 @@ export function fitDiff(diff, diffFile, base, skip) {
 export async function review({ n, plan, task, newGate = null }) {
   git('add', '-A');   // stage everything so the diff includes new files (logs are git-ignored)
   const diffFile = `${LOG_DIR}/iter-${n}.diff`;
-  // Leave out the plan: the loop writes it (task state, last failure), not the worker.
-  const skip = [PLAN_FILE, PLAN_MD].map((f) => `:(exclude)${f}`);
+  // Leave out the work folders: the loop writes the plan (task state, last failure),
+  // not the worker. They're git-ignored; this covers a removal untrackWork staged.
+  const skip = [`:(exclude,glob)${STATE}/[0-9]*/**`];
   const diff = git('--no-pager', 'diff', '--cached', task.base, '--', '.', ...skip);
   writeFileSync(diffFile, diff + '\n');
   const { file: attached, note } = fitDiff(diff, diffFile, task.base, skip);

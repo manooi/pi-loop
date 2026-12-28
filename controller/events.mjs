@@ -3,7 +3,7 @@
 // Types: stage_start { stage }, stage_end { stage, code }, spec_saved { path },
 // plan_saved { tasks, open, gate }, loop_start { n, task, attempt }, loop { n, task, status, reason, secs, cost },
 // stop { kind: done|manual|retries|max-iters|orchestrator|error|dirty|interrupted, why },
-// queued {}, say { from, text }.
+// queued {}, say { from, text }, shipped { style, commits, tag } (pil merge / pil ship).
 // With PIL_NOTIFY_PANES (tmux pane ids, comma-separated) each event is also typed
 // into those panes as one line (summary). PIL_NOTIFY_DIRECTOR panes get only the
 // events a director acts on (DIRECTOR_TYPES): the lead hears every loop, the
@@ -91,6 +91,7 @@ export function summary(e) {
     case 'stop': return `${head} stop: ${e.kind}${e.why ? `: ${cut(e.why)}` : ''}`;
     case 'queued': return `${head} queued`;
     case 'say': return `${head} ${e.from}: ${cut(e.text)}`;
+    case 'shipped': return `${head} shipped: ${e.style}${e.style === 'raw' ? '' : `, ${e.commits} commit(s), loop commits in ${e.tag}`}`;
     default: return `${head} ${e.type}`;
   }
 }

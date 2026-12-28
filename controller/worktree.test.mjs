@@ -80,12 +80,13 @@ test('mergeFeature: fast-forward when main has not moved', () => {
   commitFile(wt, '.gitignore', 'pil/*/logs/\n');
   mkdirSync(join(wt, 'pil', '001-a', 'logs'));
   writeFileSync(join(wt, 'pil', '001-a', 'logs', 'events.jsonl'), '{}\n');   // git-ignored run output
-  const r = mergeFeature(main, '001-a', { keep: ['logs'] });
+  const r = mergeFeature(main, '001-a');
   assert.ok(r.ok, r.error);
   assert.match(r.did.join('\n'), /fast-forwarded main/);
   assert.doesNotMatch(r.did.join('\n'), /rebased/);
   assert.ok(existsSync(join(main, 'b.txt')));
   assert.ok(existsSync(join(main, 'pil', '001-a', 'logs', 'events.jsonl')), 'run output copied');
+  assert.ok(existsSync(join(main, 'pil', '001-a', 'spec.md')), 'the whole work folder copied');
   assert.ok(!existsSync(wt));
   assert.equal(gitIn(main, 'rev-parse', '--verify', '-q', branchOf('001-a')).ok, false);
 });

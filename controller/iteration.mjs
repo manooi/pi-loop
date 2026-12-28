@@ -9,6 +9,8 @@ import { emit } from './events.mjs';
 import { review } from './review.mjs';
 import { markDone, writePlan } from './store.mjs';
 import { appendSummary } from './summary.mjs';
+import { parseCommitBlock, shortLine } from './ship.mjs';
+export { parseCommitBlock };   // pure, in ship.mjs so tests need no config
 
 export function printBanner({ n, task, attempt, maxAttempts, agentLog, session, resumed }) {
   console.log();
@@ -131,10 +133,16 @@ async function afterWorker({ n, plan, task, agentLog, piCode, start }) {
   const secs = Math.round((Date.now() - start) / 1000);
 
   if (result.status === 'PASS' && newGate) { plan.gate = newGate; say.ok(`test gate saved: ${newGate} ("gate" in the plan)`); }
-  if (result.status === 'PASS') markDone(plan, task);
-  else { task.lastFailure = result.feedback; writePlan(plan); }
+  if (result.status === 'PASS') {
+    // What ships for this task (ship.mjs): the worker's message, else its description.
+    task.commit = parseCommitBlock(readFileSync(agentLog, 'utf8')) ?? { subject: shortLine(task.desc), body: '' };
+    markDone(plan, task);
+  } else { task.lastFailure = result.feedback; writePlan(plan); }
 
   const files = checkpoint(n, task, result);
+  // The PASS snapshot: its tree is the task's commit when the history is rebuilt.
+  // plan.json is git-ignored, so saving it now leaves the tree clean.
+  if (result.status === 'PASS') { task.passCommit = git('rev-parse', 'HEAD'); writePlan(plan); }
   appendSummary({ n, id: task.id, status: result.status, secs, files });
   report(n, task, result, secs, files);
   return result;
