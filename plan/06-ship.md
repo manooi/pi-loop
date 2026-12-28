@@ -1,6 +1,6 @@
 # Plan: clean shipped history; pil's notes become the project's own docs
 
-Status: Part 1 done · 2026-12-28
+Status: done · 2026-12-28
 
 ## Problem
 - Main gets the loop's internal commits (`003 loop 04: T2 FAIL (tests failed)`), and they mean nothing to anyone reading the history.
@@ -87,6 +87,14 @@ Status: Part 1 done · 2026-12-28
   - commits them as `Document <feature>` on the branch, which the rebuild then folds in per `doc-commit`
   - anything the agent changed outside the allowed paths (the backstop check, like warnOutside) is reverted with a warning
 - Events: `docs_saved { files }`, and `shipped { style, commits, tag }` at the end of merge/ship.
+
+### Part 2: as built
+- The rule is one function, `docsBlock` in `extensions/docs-guard-hook.mjs`: inside the checkout (real paths, so symlinks don't get around it), not in `pil/`, `.pil-worktrees/` or `.git/`, and `*.md`, or exactly the `--doc` file. `extensions/docs-guard.ts` (pi) imports it; Claude Code runs the same file as a hook.
+- Claude: `--tools Read,Grep,Glob,Write,Edit --permission-mode acceptEdits --strict-mcp-config` plus a `PreToolUse` hook (matcher `*`) in `--settings`. Path rules in `--allowedTools` weren't needed. Checked with one real haiku run: `plans/x.md` was written, and `src/a.js` was refused with the hook's reason (shown under `permission_denials`). The hook gets `{ cwd, tool_name, tool_input: { file_path } }` on stdin.
+- `agents.mjs` `docsTools(agent, { extensions, root, extra })` gives the args and env (`PIL_DOCS_ROOT`, `PIL_DOCS_EXTRA`); `headlessCommand` takes it as `docs`, and `runAgent` takes `cwd` and passes the env.
+- `writeDocs` takes all its options from the caller (no config.mjs), so it is tested with a fake pi. The live view is `logs/live-docs.log` in the feature's own folder: `liveFile('docs')` would point at the main checkout's current folder when `pil merge` runs, and 'docs' is not one of the run's tmux panes (`LIVE_ROLES`).
+- Stops the merge/ship (`{ error }`): the agent failed (its changes are thrown away), no answer to the question (Ctrl+D), a commit hook refused the docs (left uncommitted), `--doc` outside the fence, `--doc` with `--no-docs`.
+- Options: `docs.enabled` (`--no-docs`), `docs.agent`, `docs.model` in the `docs` group; `--doc`, `--yes` are flags only. `docs_saved` reaches the director.
 
 ## Tests
 - A temp repo with a fake loop history (commits that look like FAIL/PASS loops, with passCommit recorded) → `rebuildHistory`:

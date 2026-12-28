@@ -47,8 +47,9 @@ test('notify targets: the lead hears every event, the director only a few kinds'
   assert.deepEqual(notifyTargets({ type: 'stage_start' }, env), ['%3']);
   assert.deepEqual(notifyTargets({ type: 'loop_start' }, env), []);   // only for the status pane
   assert.equal(summary({ work: '002-x', type: 'loop_start', n: 7, task: 'T4', attempt: '1/2' }), '[pil 002] loop 07 T4 started (attempt 1/2)');
-  for (const type of ['stage_end', 'stop', 'plan_saved', 'spec_saved']) assert.deepEqual(notifyTargets({ type }, env), ['%3', '%1'], type);
+  for (const type of ['stage_end', 'stop', 'plan_saved', 'spec_saved', 'docs_saved']) assert.deepEqual(notifyTargets({ type }, env), ['%3', '%1'], type);
   assert.deepEqual(notifyTargets({ type: 'stop' }, { PIL_NOTIFY_DIRECTOR: '%1' }), ['%1']);
   assert.deepEqual(notifyTargets({ type: 'stop' }, { PIL_NOTIFY_PANES: '%1, %2', PIL_NOTIFY_DIRECTOR: '%1' }), ['%1', '%2']);   // once each
   assert.deepEqual(notifyTargets({ type: 'stop' }, {}), []);
+  assert.equal(summary({ work: '002-x', type: 'docs_saved', files: ['plans/x.md', 'plans/README.md'] }), '[pil 002] docs saved: plans/x.md, plans/README.md');
 });

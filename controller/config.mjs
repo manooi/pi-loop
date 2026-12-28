@@ -96,7 +96,14 @@ Merge and ship options:
                        The loop's commits stay in the tag pil/NNN-name-raw (not pushed)
   --doc-commit D       changes after the last task (docs, hand edits): last = in the
                        last task's commit (default), separate = their own commit
-  --no-docs            skip the docs step
+  --no-docs            skip the docs step: an agent writes the feature's docs the project's
+                       way (only *.md outside pil/), pil shows them, asks, commits
+                       "Document <feature>"
+  --doc PATH           write the feature doc to this file (also when the project has no
+                       docs convention)
+  --yes                keep the docs without asking (no terminal: kept too)
+  --docs-agent A       what runs the docs writer        (default: same as --agent)
+  --docs-model P       model for the docs writer        (default: --model if same agent)
 
 Defaults for run options can go in pil/config.json (pil init-config writes
 them all, with comments):
@@ -138,6 +145,10 @@ const OPTIONS = {
   style:          { type: 'string' },    // merge, ship
   'doc-commit':   { type: 'string' },    // merge, ship
   docs:           { type: 'boolean' },   // merge, ship: --no-docs turns it off
+  doc:            { type: 'string' },    // merge, ship: the feature doc's file
+  yes:            { type: 'boolean' },   // merge, ship: keep the docs without asking
+  'docs-agent':   { type: 'string' },
+  'docs-model':   { type: 'string' },
   work:           { type: 'string', short: 'w' },   // which work folder
   help:           { type: 'boolean', short: 'h' },
 };
@@ -225,7 +236,8 @@ export let WORK = null;   // folder name, e.g. "003-csv-export"
 export let WORK_DIR, LOG_DIR, SUMMARY, PLAN_FILE, PLAN_MD, SPEC_FILE, PROGRESS, STATE_FILE;
 // What each agent of the loop is doing, as it does it: one file per role, rendered
 // from pi's events and appended run after run (`pil` empties them when it starts).
-// `pil --tmux` shows each in a pane; without tmux, `tail -f` one.
+// `pil --tmux` shows each in a pane; without tmux, `tail -f` one. The docs writer
+// (pil merge / ship, not the loop) writes live-docs.log in its feature's folder.
 export const LIVE_ROLES = ['orchestrator', 'worker', 'reviewer'];
 export const liveFile = (role) => `${LOG_DIR}/live-${role}.log`;
 export function setWork(name) {
@@ -372,6 +384,9 @@ const CONFIG = [
   ['dry-run',          'dry-run',                  'Print the next prompt and stop; don\'t run pi.'],
   ['style',            'merge.style',              'What pil merge / pil ship make of the feature\'s history: "tasks" one commit per task with the worker\'s message, "squash" one commit, "raw" the loop\'s own commits.'],
   ['doc-commit',       'merge.doc-commit',         'Changes after the last task (docs, hand edits): "last" goes into the last task\'s commit, "separate" gets its own.'],
+  ['docs',             'docs.enabled',             'pil merge / pil ship first run an agent that writes the feature\'s docs the project\'s way (only *.md outside pil/).'],
+  ['docs-agent',       'docs.agent',               'What runs the docs writer: "pi" or "claude" (null = same as agent).'],
+  ['docs-model',       'docs.model',               'Model for the docs writer (null = model, if it runs on the same agent; else its default).'],
   ['review',           'review.enabled',           'Run the read-only reviewer after the tests pass.'],
   ['review-agent',     'review.agent',             'What runs the reviewer: "pi" or "claude" (null = same as agent).'],
   ['review-model',     'review.model',             'Model for the reviewer (null = model, if the reviewer runs on the same agent; else its default).'],
@@ -384,7 +399,7 @@ const CONFIG = [
     + 'Count restarts each pil run. Suggested: null normally (compaction caps context);\n'
     + '10-20 if it drifts on a long plan (repeats old advice, mixes up tasks). 1 = no memory: turn it off instead.'],
 ];
-const GROUPS = { merge: 'pil merge and pil ship: the history that lands.', review: 'The reviewer: checks each task\'s diff, read-only.', orchestrator: 'The orchestrator (see README).' };
+const GROUPS = { merge: 'pil merge and pil ship: the history that lands.', docs: 'The docs writer (pil merge, pil ship): the feature\'s docs, written the project\'s way.', review: 'The reviewer: checks each task\'s diff, read-only.', orchestrator: 'The orchestrator (see README).' };
 const NUMBERS = ['max-iters', 'max-retries', 'max-parallel', 'orch-compact-pct', 'orch-max-calls'];
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -484,7 +499,11 @@ function choiceOpt(name, choices) {
 }
 export const STYLE        = choiceOpt('style', STYLES);             // merge, ship
 export const DOC_COMMIT   = choiceOpt('doc-commit', DOC_COMMITS);   // merge, ship
-export const DOCS         = flags.docs ?? true;                     // merge, ship: --no-docs
+export const DOCS         = opt('docs');                            // merge, ship: --no-docs
+export const DOCS_AGENT   = opt('docs-agent') == null ? AGENT : agentOpt('docs-agent');
+export const DOCS_MODEL   = modelFor(DOCS_AGENT, 'docs-model');
+export const DOC_PATH     = flags.doc ?? '';                        // merge, ship: --doc PATH
+export const YES          = flags.yes ?? false;                     // merge, ship: --yes
 
 if (PICKED.name) setWork(PICKED.name);   // picked above, before ROOT
 

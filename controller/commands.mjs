@@ -5,8 +5,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { styleText } from 'node:util';
 import {
-  ARGS, CALLER_CWD, CONFIG_FILE, DOCS, DOC_COMMIT, HOME, JSON_OUT, LOG_DIR, MAIN_ROOT, ORCH_AGENT, ORCH_COMPACT_ARGS, ORCH_MODEL, PI_MODEL, SAVED_ORCH_SESSION, PLAN_FILE, PLAN_MD, PRINT, PROGRESS, REPLACE, ROOT, ROOT_FEATURE, SPEC_FILE, STATE, STYLE, WORK, WORK_DIR, WORK_FLAG,
-  die, configText, ensureState, features, gitignoreChangeIsOurs, isWorkPath, listWorks, newWork, requireWork, setWork, slugify, untrackWork,
+  ARGS, CALLER_CWD, CONFIG_FILE, DOCS, DOCS_AGENT, DOCS_MODEL, DOC_COMMIT, DOC_PATH, HOME, JSON_OUT, LOG_DIR, MAIN_ROOT, ORCH_AGENT, ORCH_COMPACT_ARGS, ORCH_MODEL, PI_MODEL, SAVED_ORCH_SESSION, PLAN_FILE, PLAN_MD, PRINT, PROGRESS, REPLACE, ROOT, ROOT_FEATURE, SPEC_FILE, STATE, STYLE, WORK, WORK_DIR, WORK_FLAG, YES,
+  die, configText, ensureState, promptFile, features, gitignoreChangeIsOurs, isWorkPath, listWorks, newWork, requireWork, setWork, slugify, untrackWork,
 } from './config.mjs';
 import { KINDS, TESTS, draftOf, findTask, importMarkdown, loadPlan, openTasks, renderPlan, tasksFromDraft, tasksFromPlanner } from './plan.mjs';
 import { markDone, readPlan, specPath, writePlan } from './store.mjs';
@@ -19,7 +19,7 @@ import { isLocked } from './lock.mjs';
 import { featureStage, nextWorkName, pickWork, workNumber } from './work.mjs';
 import { branchOf, createWorktree, gitIn, mergeFeature, worktreeFeature } from './worktree.mjs';
 import { alreadyRebuilt, rawTag, shipBranch } from './ship.mjs';
-import { writeDocs } from './docs.mjs';
+import { docPathIn, writeDocs } from './docs.mjs';
 
 // A stage (spec, plan) failed after its stage_start: say so in the events, then stop.
 function stageDie(stage, msg) {
@@ -394,7 +394,7 @@ export function newFeature() {
 // (git-ignored) is copied to the main checkout's pil/NNN-slug/.
 export async function merge() {
   const [arg, ...extra] = ARGS;
-  if (!arg || extra.length) die('Usage: pil merge NUM [--style tasks|squash|raw] [--doc-commit last|separate] [--no-docs]');
+  if (!arg || extra.length) die('Usage: pil merge NUM [--style tasks|squash|raw] [--doc-commit last|separate] [--no-docs | --doc PATH] [--yes]');
   if (ROOT !== MAIN_ROOT) die(`pil merge runs in the main checkout (${MAIN_ROOT}), not in a worktree.`);
   const wts = features().filter((f) => f.worktree);
   const picked = pickWork(wts.map((f) => ({ name: f.name, open: false })), arg);
@@ -434,7 +434,7 @@ export async function merge() {
 // that history is on a remote (rewriting it would need a force push), on a dirty
 // tree, and while the folder's loop runs.
 export async function ship() {
-  if (ARGS.length) die('Usage: pil ship [--style tasks|squash|raw] [--doc-commit last|separate] [--no-docs]');
+  if (ARGS.length) die('Usage: pil ship [--style tasks|squash|raw] [--doc-commit last|separate] [--no-docs | --doc PATH] [--yes]');
   if (ROOT_FEATURE) die(`${ROOT_FEATURE} has its own worktree: ship it with pil merge ${workNumber(ROOT_FEATURE)}, from the main checkout.`);
   const plan = readPlan();
   const lock = isLocked(WORK_DIR);
@@ -470,10 +470,16 @@ async function shipFeature({ root, name, dir, base, plan = loadPlan(join(dir, 'p
     return { ok: false, error: `${open.length} task${open.length > 1 ? 's are' : ' is'} still open (${open.map((t) => `${t.id}${t.kind === 'manual' ? ' manual' : ''}`).join(', ')}). `
       + `Finish ${open.length > 1 ? 'them' : 'it'} (pil -w ${workNumber(name)}; pil mark ID done for manual ones) or drop ${open.length > 1 ? 'them' : 'it'} (pil -w ${workNumber(name)} plan adjust), then ship.` };
   }
-  if (DOCS) {
-    const docs = await writeDocs({ root, work: name, dir, plan });   // Part 2: commits the docs on the branch
-    if (docs.files.length) say.ok(`docs: ${docs.files.join(', ')}`);
-  }
+  const title = featureTitle(plan, dir, name);
+  if (DOCS) {   // commits the docs on the branch; the rebuild folds them in (--doc-commit)
+    const docs = await writeDocs({
+      root, work: name, dir, plan, title, agent: DOCS_AGENT, model: DOCS_MODEL, yes: YES,
+      template: readFileSync(promptFile('docs-writer.md'), 'utf8'), extensions: resolve(HOME, 'extensions'),
+      doc: docPathIn(DOC_PATH, { callerCwd: CALLER_CWD, root, mainRoot: MAIN_ROOT }),
+    });
+    if (docs.error) return { ok: false, error: `docs: ${docs.error}` };
+    if (docs.files.length) say.ok(`Document ${title}: ${docs.files.join(', ')}`);
+  } else if (DOC_PATH) return { ok: false, error: '--doc and --no-docs: pick one' };
   if (STYLE !== 'raw' && alreadyRebuilt(root, base, plan.tasks)) {
     say.dim(`${branchOf(name)} has no loop commits since ${base.slice(0, 7)}: rebuilt already, kept as it is`);
     return { ok: true };
@@ -481,7 +487,7 @@ async function shipFeature({ root, name, dir, base, plan = loadPlan(join(dir, 'p
   const tag = rawTag(name);
   mkdirSync(join(dir, 'logs'), { recursive: true });
   const r = shipBranch(root, {
-    base, tasks: plan.tasks, style: STYLE, doc: DOC_COMMIT, tag, title: featureTitle(plan, dir, name),
+    base, tasks: plan.tasks, style: STYLE, doc: DOC_COMMIT, tag, title,
     gate: plan.gate, logFile: join(dir, 'logs', 'ship.test.log'),
   });
   if (!r.ok) return r;
@@ -495,8 +501,9 @@ async function shipFeature({ root, name, dir, base, plan = loadPlan(join(dir, 'p
   return { ok: true };
 }
 
-// squash's subject: the spec's first heading, else the folder's slug in words.
-function featureTitle(plan, dir, name) {
+// The feature's name (squash's subject, the docs commit "Document <title>"): the
+// spec's first heading, else the folder's slug in words.
+export function featureTitle(plan, dir, name) {
   const spec = [plan.source && join(dir, '..', '..', plan.source), join(dir, 'spec.md')].find((p) => p && existsSync(p));
   const heading = spec && readFileSync(spec, 'utf8').match(/^#\s+(.+?)\s*$/m)?.[1];
   const slug = name.replace(/^\d+-/, '').replace(/-/g, ' ');

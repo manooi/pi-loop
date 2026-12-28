@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { alreadyRebuilt, parseCommitBlock, rawTag, rebuildHistory, shipBranch, shortLine, taskMessage } from './ship.mjs';
@@ -166,8 +166,26 @@ test('untrackWorkFolders: work folders leave the index, files stay, config and p
   assert.deepEqual(untrackWorkFolders(dir).names, [], 'once');
 });
 
-// ── The commands, end to end (pil runs in the temp repo; no agent is started) ──
-const pil = (cwd, ...args) => spawnSync(process.execPath, [resolve(import.meta.dirname, '..', 'loop.mjs'), ...args], { cwd, encoding: 'utf8' });
+// ── The commands, end to end (pil runs in the temp repo, with fake agents) ──
+// The docs step's agent: a fake pi that writes the files FAKE_DOCS names (JSON
+// { path: text }) and answers like pi --mode json. No files: "DOCS: none". A fake
+// claude that fails, so no test ever reaches a real model.
+const fakeBin = tmp();
+writeFileSync(join(fakeBin, 'pi'), `#!/usr/bin/env node
+const { mkdirSync, writeFileSync } = require('node:fs');
+const { dirname } = require('node:path');
+const files = JSON.parse(process.env.FAKE_DOCS || '{}');
+for (const [p, text] of Object.entries(files)) { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); }
+const answer = 'DOCS:\\n' + (Object.keys(files).map((p) => '- ' + p).join('\\n') || 'none (no docs convention)');
+console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: answer }], stopReason: 'stop' } }));
+`);
+writeFileSync(join(fakeBin, 'claude'), '#!/bin/sh\necho "no real agents in tests" >&2\nexit 1\n');
+for (const f of ['pi', 'claude']) chmodSync(join(fakeBin, f), 0o755);
+const pil = (cwd, ...args) => {
+  const docs = typeof args[0] === 'object' ? args.shift() : {};
+  const env = { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, FAKE_DOCS: JSON.stringify(docs) };
+  return spawnSync(process.execPath, [resolve(import.meta.dirname, '..', 'loop.mjs'), ...args], { cwd, encoding: 'utf8', env });
+};
 
 test('pil: the first run takes committed work folders out of git, once, with a note', () => {
   const dir = repo();
@@ -276,4 +294,31 @@ test('pil merge after the migration: a work folder main still has in HEAD stays 
   assert.equal(git(main, 'ls-files', 'pil'), '');
   assert.equal(readFileSync(join(main, 'pil/001-old/spec.md'), 'utf8'), 'old\n');
   assert.equal(git(main, 'status', '--porcelain'), '');
+});
+
+test('pil merge with the docs step: the doc lands in the last task\'s commit (--doc-commit last)', () => {
+  const main = repo();
+  const name = pil(main, 'new', 'the x feature').stdout.trim();
+  const wt = join(main, '.pil-worktrees', name);
+  const { tasks } = loopHistory(wt);
+  writeFileSync(join(wt, 'pil', name, 'plan.json'), JSON.stringify({ source: `pil/${name}/spec.md`, gate: 'test -f b.txt', tasks }));
+  writeFileSync(join(wt, 'pil', name, 'spec.md'), '# The x feature\n');
+  const r = pil(main, { 'plans/x.md': '# The x feature\n', 'src/no.js': 'x\n' }, 'merge', '1');   // no terminal: kept without asking
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /reverted src\/no\.js/);
+  assert.deepEqual(subjects(main, 'main'), ['init', 'Make a.txt say one', 'Add b.txt']);
+  assert.equal(readFileSync(join(main, 'plans', 'x.md'), 'utf8'), '# The x feature\n');
+  assert.match(git(main, 'show', '--name-only', '--format=', 'main'), /plans\/x\.md/);
+  assert.equal(existsSync(join(main, 'src', 'no.js')), false);
+  assert.match(git(main, 'log', '--format=%s', rawTag(name)), /^Document The x feature$/m);   // the docs commit, before the rebuild
+  assert.match(readFileSync(join(main, 'pil', name, 'logs', 'events.jsonl'), 'utf8'), /"type":"docs_saved","files":\["plans\/x\.md"\]/);
+});
+
+test('pil ship with the docs step: --doc-commit separate keeps "Document <feature>" on its own; --doc and --no-docs clash', () => {
+  const { dir, base } = shipRepo();
+  assert.match(pil(dir, 'ship', '--no-docs', '--doc', 'x.md').stderr, /--doc and --no-docs/);
+  const r = pil(dir, { 'docs/x.md': '# x\n' }, 'ship', '--doc-commit', 'separate', '--yes');
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.deepEqual(subjects(dir, `${base}..HEAD`), ['Make a.txt say one', 'Add b.txt', 'Document The x feature']);
+  assert.equal(git(dir, 'status', '--porcelain'), '');
 });

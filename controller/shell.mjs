@@ -58,9 +58,11 @@ export const lastCost = () => LAST_COST;
 //   readOnly: only read tools
 //   attach:   files sent with the prompt (pi's @file)
 //   piArgs:   more pi-only args (e.g. compaction)
+//   docs:     { extensions, root, extra }: the docs writer's fenced tools (agents.mjs docsTools)
+//   cwd:      where it runs (default: pil's own cwd, the project root)
 //   live:     { file, title, detail }: append the rendered run, under a title line
-export function runAgent(prompt, logFile, { agent = 'pi', model = '', session = '', readOnly = false, attach = [], piArgs = [], live = null } = {}) {
-  const { cmd, args, input } = headlessCommand(agent, prompt, { model, session, readOnly, attach, piArgs });
+export function runAgent(prompt, logFile, { agent = 'pi', model = '', session = '', readOnly = false, attach = [], piArgs = [], docs = null, cwd, live = null } = {}) {
+  const { cmd, args, input, env } = headlessCommand(agent, prompt, { model, session, readOnly, attach, piArgs, docs });
 
   // Promise so caller can `await` the agent's exit code.
   return new Promise((resolve) => {
@@ -74,7 +76,7 @@ export function runAgent(prompt, logFile, { agent = 'pi', model = '', session = 
     let stderr = '';
 
     // stdin from the terminal, or the prompt (claude); stdout (JSONL) and stderr piped to us.
-    const child = spawn(cmd, args, { stdio: [input == null ? 'inherit' : 'pipe', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: [input == null ? 'inherit' : 'pipe', 'pipe', 'pipe'] });
     if (input != null) { child.stdin.on('error', () => {}); child.stdin.end(input); }   // EPIPE if it dies early: 'close' reports it
     child.stdout.setEncoding('utf8');   // decodes characters split across chunks
     child.stderr.setEncoding('utf8');

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ROLE_COMMANDS, claudeSessionExists, claudeSessionId, headlessCommand, interactiveCommand } from './agents.mjs';
+import { ROLE_COMMANDS, claudeSessionExists, claudeSessionId, docsTools, headlessCommand, interactiveCommand } from './agents.mjs';
 
 test('claude session ids: a valid UUID, the same for the same pil name', () => {
   const id = claudeSessionId('w001-l07-20261219T101500');
@@ -16,7 +16,7 @@ test('claude session ids: a valid UUID, the same for the same pil name', () => {
 
 test('pi: same command line as before', () => {
   const c = headlessCommand('pi', 'do it', { model: 'm', session: 's1', readOnly: true, attach: ['x.diff'], piArgs: ['--compact-pct', '70'] });
-  assert.deepEqual(c, { cmd: 'pi', args: ['-p', '--mode', 'json', '--session-id', 's1', '--model', 'm', '--tools', 'read,grep,find,ls', '--no-mcp', '--compact-pct', '70', '@x.diff', 'do it'], input: null });
+  assert.deepEqual(c, { cmd: 'pi', args: ['-p', '--mode', 'json', '--session-id', 's1', '--model', 'm', '--tools', 'read,grep,find,ls', '--no-mcp', '--compact-pct', '70', '@x.diff', 'do it'], input: null, env: {} });
   assert.deepEqual(headlessCommand('pi', 'p').args, ['-p', '--mode', 'json', '--no-session', 'p']);
 });
 
@@ -68,4 +68,20 @@ test('director and leads: read tools plus their pil commands, a first message on
   assert.match(interactiveCommand('claude', { ...opts, exists: () => false }).error, /no session/);   // create not set
   const dir = interactiveCommand('claude', { session: 'director', commands: ROLE_COMMANDS.director, create: true, exists: () => false });
   assert.deepEqual(dir.args.filter((a) => a.startsWith('Bash(')), ['Bash(pil list:*)', 'Bash(pil status:*)', 'Bash(pil new:*)', 'Bash(pil lead:*)', 'Bash(pil merge:*)', 'Bash(pil pane:*)']);
+});
+
+test('docs writer: write/edit fenced to Markdown, no shell; pi by extension, Claude by a PreToolUse hook', () => {
+  const docs = { extensions: "/pl/it's", root: '/proj', extra: '/proj/NOTES.txt' };
+  const env = { PIL_DOCS_ROOT: '/proj', PIL_DOCS_EXTRA: '/proj/NOTES.txt' };
+  const pi = headlessCommand('pi', 'write docs', { model: 'm', attach: ['/w/spec.md'], docs });
+  assert.deepEqual(pi, { cmd: 'pi', args: ['-p', '--mode', 'json', '--no-session', '--model', 'm', '--tools', 'read,grep,find,ls,write,edit', '--no-mcp', '-e', "/pl/it's/docs-guard.ts", '@/w/spec.md', 'write docs'], input: null, env });
+
+  const claude = headlessCommand('claude', 'write docs', { model: 'haiku', docs });
+  assert.deepEqual(claude.args.slice(5, 14), ['--no-session-persistence', '--model', 'haiku', '--tools', 'Read,Grep,Glob,Write,Edit', '--permission-mode', 'acceptEdits', '--settings', claude.args[13]]);
+  assert.equal(claude.args.at(-1), '--strict-mcp-config');
+  assert.ok(!claude.args.includes('bypassPermissions'));
+  const hook = JSON.parse(claude.args[13]).hooks.PreToolUse;
+  assert.deepEqual(hook, [{ matcher: '*', hooks: [{ type: 'command', command: "node '/pl/it'\\''s/docs-guard-hook.mjs'" }] }]);
+  assert.deepEqual(claude.env, env);
+  assert.deepEqual(docsTools('pi', { extensions: '/x', root: '/p' }).env, { PIL_DOCS_ROOT: '/p', PIL_DOCS_EXTRA: '' });
 });

@@ -3,7 +3,7 @@
 // Types: stage_start { stage }, stage_end { stage, code }, spec_saved { path },
 // plan_saved { tasks, open, gate }, loop_start { n, task, attempt }, loop { n, task, status, reason, secs, cost },
 // stop { kind: done|manual|retries|max-iters|orchestrator|error|dirty|interrupted, why },
-// queued {}, say { from, text }, shipped { style, commits, tag } (pil merge / pil ship).
+// queued {}, say { from, text }, docs_saved { files }, shipped { style, commits, tag } (pil merge / pil ship).
 // With PIL_NOTIFY_PANES (tmux pane ids, comma-separated) each event is also typed
 // into those panes as one line (summary). PIL_NOTIFY_DIRECTOR panes get only the
 // events a director acts on (DIRECTOR_TYPES): the lead hears every loop, the
@@ -31,7 +31,7 @@ export function emit(type, data = {}, to = target) {
   return event;
 }
 
-export const DIRECTOR_TYPES = ['stage_end', 'stop', 'plan_saved', 'spec_saved'];
+export const DIRECTOR_TYPES = ['stage_end', 'stop', 'plan_saved', 'spec_saved', 'docs_saved'];
 // Only for the files and the status pane: typed into no one (a lead would answer every loop twice).
 export const QUIET_TYPES = ['loop_start'];
 const paneList = (v) => (v ?? '').split(',').map((p) => p.trim()).filter(Boolean);
@@ -91,6 +91,7 @@ export function summary(e) {
     case 'stop': return `${head} stop: ${e.kind}${e.why ? `: ${cut(e.why)}` : ''}`;
     case 'queued': return `${head} queued`;
     case 'say': return `${head} ${e.from}: ${cut(e.text)}`;
+    case 'docs_saved': return `${head} docs saved: ${(e.files ?? []).join(', ') || 'none'}`;
     case 'shipped': return `${head} shipped: ${e.style}${e.style === 'raw' ? '' : `, ${e.commits} commit(s), loop commits in ${e.tag}`}`;
     default: return `${head} ${e.type}`;
   }

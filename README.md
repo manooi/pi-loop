@@ -55,7 +55,7 @@ pil/
     logs/  summary.tsv  state.json    run output
 ```
 
-The work folders are internal: pil's working notes, not part of your project, so your project's own checks never see them. The first run adds the git-ignored paths (`pil/*/`, `!pil/prompts/`, `.pil-worktrees/`, and the older `pil/*/logs/` etc.) to your project's `.gitignore`. What's worth keeping from a feature goes into your project's own docs (planned: a docs step in `pil merge` / `pil ship`, [plan/06-ship.md](plan/06-ship.md) Part 2).
+The work folders are internal: pil's working notes, not part of your project, so your project's own checks never see them. The first run adds the git-ignored paths (`pil/*/`, `!pil/prompts/`, `.pil-worktrees/`, and the older `pil/*/logs/` etc.) to your project's `.gitignore`. What's worth keeping from a feature goes into your project's own docs, written the project's way, by the docs step of `pil merge` / `pil ship` (see [The docs step](#the-docs-step)).
 
 A project where an older version committed the work folders: on the first run, pil takes them out of git's index (`git rm -r --cached`; the files stay on disk) and says so, once. The next loop commit or merge carries the removal. Not in a dry run.
 
@@ -105,7 +105,7 @@ Per-project defaults go in `pil/config.json`, which every work folder shares. `p
 | `pil plan adjust` | Change the current plan with pi when you need to step in: add a task between two others, move one up, split, reword, make one manual, drop. It's `pil plan` that refuses to start without a plan. When the loop is stuck, pi sees the failing tasks' last failure and `progress.md`, and suggests how to get past it. Rewording a task clears its old failure, so the next worker starts clean. The loop's stop messages point here. |
 | `pil list` | Every feature (main checkout and worktrees): stage, branch, tasks done. `*` = the one commands use. `--json`: one object per feature. |
 | `pil status` | Show the current folder's plan and last failures. `--json`: the feature and its tasks. |
-| `pil merge N` | Merge a worktree feature into the main checkout's branch: its history rebuilt to one commit per task first, then fast-forward, else rebase first (stops on a conflict); then remove its worktree and branch. Never pushes. `--style`, `--doc-commit`, `--no-docs`: see [What ships](#what-ships). |
+| `pil merge N` | Merge a worktree feature into the main checkout's branch: its history rebuilt to one commit per task first, then fast-forward, else rebase first (stops on a conflict); then remove its worktree and branch. Never pushes. `--style`, `--doc-commit`: see [What ships](#what-ships); `--no-docs`, `--doc`, `--yes`: [The docs step](#the-docs-step). |
 | `pil ship` | The same rebuild for the current branch of a plain checkout (no worktree). Refuses when the loop's commits are on a remote, on a dirty tree, and while the folder's loop runs. |
 | `pil mark ID STATE` | Fix a task: `done`, `open`, `manual`, `code`, `red-ok`, `green`. |
 | `pil orch` | Open the folder's orchestrator session in pi (no `/resume` hunting), with its model and read-only tools. Ask why it picked a task, or steer it: it remembers, so the next run follows. Not while `pil` runs in that folder. |
@@ -188,11 +188,26 @@ The loop's commits (`003 loop 04: T2 FAIL (tests failed)`) are checkpoints for t
 - **`--style tasks`** (default): one commit per done task, in the order they passed. Each commit's tree is the task's PASS snapshot, so there's nothing to resolve, and tasks the orchestrator did out of order are fine. A task that changed nothing is left out. Tasks marked done by hand (`pil mark ID done`) have no snapshot: their changes go into the next commit.
 - **`--style squash`**: one commit, the spec's title as subject and one bullet per task.
 - **`--style raw`**: the loop's commits as they are.
-- **After the last task** (a commit you made by hand, later the docs): `--doc-commit last` (default) puts it in the last task's commit, `separate` gives it its own commit with its message.
+- **After the last task** (the docs step's commit, a commit you made by hand): `--doc-commit last` (default) puts it in the last task's commit, `separate` gives it its own commit with its message.
 - **The raw tag**: before rewriting, the old tip is tagged `pil/NNN-name-raw` (never pushed), so the loop's commits stay reachable: `git log pil/003-csv-export-raw`.
 - **The gate runs again** on the new tip (commit-tree runs no hooks). If it fails, the branch goes back to where it was.
 - Author and committer are yours (git config), the dates are now. `pil merge` rebuilds in the worktree from the merge base with your branch. `pil ship` rebuilds from the first task's base, and refuses when a loop commit is on a remote branch already (rewriting it would need a force push), on a dirty tree, and while the loop runs.
-- `--no-docs` skips the docs step (it writes nothing yet: [plan/06-ship.md](plan/06-ship.md) Part 2). In `pil/config.json`: `"merge": { "style": "squash", "doc-commit": "separate" }`.
+- In `pil/config.json`: `"merge": { "style": "squash", "doc-commit": "separate" }`.
+
+### The docs step
+
+pil's spec, plan and progress notes stay in the git-ignored work folder. Before the rebuild, `pil merge` and `pil ship` run an agent (`prompts/docs-writer.md`) that puts what is worth keeping into **your project's own docs, the way your project keeps them**:
+
+- It reads the project's rules first (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, README sections on docs), the doc places that exist (`plans/`, `docs/`, `ROADMAP.md`, `PROBLEMS.md`, `CHANGELOG.md`, `adr/`, …, which pil lists for it), their index files and a few files of the kind it would write.
+- Then it writes a feature doc where such docs live, in their format (problem, design, what was built, decisions and pitfalls from the progress notes, how to check it, status done), and the entries the rules ask for: an index line, a roadmap tick, a problems entry for a bug fix, a changelog line. When the plan came from a project file (`pil plan plans/x.md`), it updates that file instead of adding another.
+- A project with no docs convention gets nothing (only README lines that already describe what the feature changed get fixed). `--doc PATH` names the file for the feature doc, convention or not.
+- It gets the spec, `plan.md` and `progress.md`, the tasks with their commit subjects, and the feature's title, and ends with `DOCS: <files>` or `DOCS: none (why)`.
+
+**The fence.** It may write and edit only `*.md` files of the project outside `pil/`, `.pil-worktrees/` and `.git/` (plus the exact `--doc` file), and has no shell. Symlinks are followed, so a `.md` name for a code file doesn't pass. With pi: `--tools read,grep,find,ls,write,edit --no-mcp` and the `extensions/docs-guard.ts` extension. With Claude: `--tools Read,Grep,Glob,Write,Edit --permission-mode acceptEdits --strict-mcp-config`, and a `PreToolUse` hook (given with `--settings`) that runs `extensions/docs-guard-hook.mjs` on every tool call and blocks anything else (exit 2, the reason goes back to the model). As a backstop pil reverts any other change it finds afterwards, with a warning.
+
+**Then pil** shows `git diff --stat` and the new files and asks `Keep these docs? [Y/n/e]`: `e` opens `$EDITOR` on them, then asks again; `n` throws them away and ships without them. No terminal, or `--yes`: kept. Kept docs are committed as `Document <feature>` (the spec's title) with your hooks running; if a hook refuses, pil stops with its message and leaves the docs uncommitted for you. The rebuild then folds the commit into the last task's commit, or keeps it apart (`--doc-commit separate`). Event: `docs_saved { files }`.
+
+Options: `--no-docs` skips the step; `--docs-agent pi|claude` and `--docs-model` (default: the worker's agent, and `--model` if it's the same agent); in `pil/config.json`: `"docs": { "enabled": true, "agent": "claude", "model": "sonnet" }`. Its live view: `logs/live-docs.log` in the work folder.
 
 ## Claude Code as the agent
 
@@ -210,6 +225,7 @@ In `pil/config.json`: `"agent": "claude"`, `"review": { "agent": "claude" }`, `"
 What changes with Claude:
 - **Worker**: `claude -p --permission-mode bypassPermissions`. It edits and runs commands without asking, as pi does. Your Claude Code settings, `CLAUDE.md`, hooks and MCP servers apply, as they would in `claude`.
 - **Reviewer and orchestrator**: only `Read,Grep,Glob` (`--tools`), and no MCP servers (`--strict-mcp-config`). The diff goes in with the prompt, on stdin.
+- **Docs writer** (`--docs-agent claude`): `Read,Grep,Glob,Write,Edit` with `acceptEdits`, fenced to `*.md` by a `PreToolUse` hook (see [The docs step](#the-docs-step)).
 - **Sessions**: Claude wants a UUID, so each pil session name (`w001-l07-…`, `orch-…`) maps to a fixed UUID. The banner shows it: `claude --resume <uuid>` opens the worker's session. Continuing the session after failed tests, the orchestrator's memory across runs, and `pil orch` all work as with pi.
 - **Compaction**: Claude compacts on its own; `--orch-compact-pct` and `--compact-ext` are pi-only.
 - **Live view**: pil renders Claude's `stream-json` events the same way: text, `▸ tool` lines, `↳` lines for subagents (the Agent tool). Each run's end line shows its cost.
@@ -359,8 +375,8 @@ In this repo:
 |---|---|
 | `loop.mjs` | Entry point: picks the command (Node, no dependencies) |
 | `controller/` | `run` loop, the other commands, plan (+ tests), config, git/tests/agents, review, orchestrator, agent command lines (`agents.mjs`: pi or Claude), live view of their events, tmux panes, feature worktrees (`worktree.mjs`), the shipped history (`ship.mjs`; the docs step `docs.mjs`), the run lock (`lock.mjs`), events (`events.mjs`), the director/lead session (`session.mjs`, `director.mjs`, `dash.mjs`) |
-| `extensions/` | pi extensions: `write-guard.ts` (spec writer, planner: one file), `command-guard.ts` (director, leads: a few `pil` commands) |
-| `prompts/` | Worker, reviewer, orchestrator, spec-writer, planner, lead and director instructions. A project can override one in `pil/prompts/<name>` |
+| `extensions/` | pi extensions: `write-guard.ts` (spec writer, planner: one file), `command-guard.ts` (director, leads: a few `pil` commands), `docs-guard.ts` (docs writer: `*.md` only; the rule is in `docs-guard-hook.mjs`, also Claude's hook) |
+| `prompts/` | Worker, reviewer, orchestrator, spec-writer, planner, docs-writer, lead and director instructions. A project can override one in `pil/prompts/<name>` |
 | `examples/todo-api/plan.md` | Example spec + checklist (see below) |
 | `plan/` | Plans for changes to pi-loop itself, one file each |
 
@@ -378,5 +394,5 @@ pil --model deepseek/deepseek-v4.1-flash-1214
 
 ```bash
 npm test      # plan from file / render / tick / split, work folder names, worktrees + merge, history rebuild + ship, lock, events, stages,
-              # tmux command lines, status line + dash, build queue, command guard
+              # tmux command lines, status line + dash, build queue, command guard, docs step + its guard
 ```
