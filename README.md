@@ -1,6 +1,6 @@
 # pi-loop
 
-An outer loop that drives the [pi](https://github.com/badlogic/pi-mono) coding agent to build **any project** one task per loop. Each task gets a fresh pi; the tests and an independent reviewer decide when it's done; every loop is one git commit. Each feature gets its own folder, `<project>/pil/NNN-name/`, holding its spec, plan and notes. Those are committed with your code; the logs are git-ignored.
+An outer loop that drives the [pi](https://github.com/badlogic/pi-mono) coding agent to build **any project** one task per loop. Each task gets a fresh pi; the tests and an independent reviewer decide when it's done; every loop is one git commit. Each feature gets its own folder, `<project>/pil/NNN-name/`, holding its spec, plan, notes and logs: pil's own, git-ignored. What ships is your code, one clean commit per task with the worker's message (see [What ships](#what-ships)).
 
 ## Requirements
 - Node.js 24+
@@ -23,7 +23,7 @@ From your project's folder:
 # 1. Get a plan. Either A or B; one file is enough.
 # A. You already have a markdown file describing the work, with "- [ ]" boxes.
 #    Its text is the spec, its boxes are the tasks. No separate spec file needed.
-pil plan plans/csv-export.md                        # moves it to pil/001-csv-export/spec.md
+pil plan plans/csv-export.md                        # copies it to pil/001-csv-export/spec.md; ticks boxes in plans/csv-export.md
 # B. You only have an idea:
 pil spec "add CSV export to the reports page"       # pi asks questions, writes pil/001-add-csv-export-to-the-reports/spec.md
 $EDITOR pil/001-*/spec.md                            # your checkpoint: fix what's wrong
@@ -34,6 +34,10 @@ pil                                  # one task per loop until done; rerun to re
 pil status                           # checkboxes + last failures
 pil list                             # every feature folder and how far it is
 pil plan adjust                      # stuck, or changed your mind: add, reorder, split tasks with pi
+
+# 3. Ship: one clean commit per task
+pil merge 1                          # a feature from pil new (its own worktree)
+pil ship                             # or, in a plain checkout: rebuild the current branch
 ```
 
 ### Work folders
@@ -44,14 +48,16 @@ Every `pil plan FILE` or `pil spec "<idea>"` starts a new folder, numbered in th
 pil/
   config.json                 shared defaults (committed)
   prompts/                    optional prompt overrides (committed)
-  001-csv-export/
-    spec.md                   what to build (committed)
-    plan.json, plan.md        tasks and their state (committed)
-    progress.md               notes agents leave for each other (committed)
-    logs/  summary.tsv  state.json    run output, this machine only (git-ignored)
+  001-csv-export/             pil's own, git-ignored:
+    spec.md                   what to build
+    plan.json, plan.md        tasks and their state
+    progress.md               notes agents leave for each other
+    logs/  summary.tsv  state.json    run output
 ```
 
-The first run adds the git-ignored paths (`pil/*/logs/`, `pil/*/summary.tsv`, `pil/*/state.json`, `.pil-worktrees/`) to your project's `.gitignore`.
+The work folders are internal: pil's working notes, not part of your project, so your project's own checks never see them. The first run adds the git-ignored paths (`pil/*/`, `!pil/prompts/`, `.pil-worktrees/`, and the older `pil/*/logs/` etc.) to your project's `.gitignore`. What's worth keeping from a feature goes into your project's own docs (planned: a docs step in `pil merge` / `pil ship`, [plan/06-ship.md](plan/06-ship.md) Part 2).
+
+A project where an older version committed the work folders: on the first run, pil takes them out of git's index (`git rm -r --cached`; the files stay on disk) and says so, once. The next loop commit or merge carries the removal. Not in a dry run.
 
 Commands work on the newest folder that still has open tasks (or no plan yet). `pil list` marks it with `*`. Pick another one with `--work`: a number (`-w 3`), a name (`-w 003-csv-export`), or the start of one (`-w csv`).
 
@@ -67,16 +73,16 @@ pil -w 2                      # build it there
 pil merge 2                   # back into your branch; removes the worktree and the branch
 ```
 
-- The worktree is made from the main checkout's HEAD. Its `pil/002-csv-export/` is committed on its branch, so the main checkout sees the folder only after the merge. Numbers are global: `pil new` looks at every feature, in the main checkout and in all worktrees.
+- The worktree is made from the main checkout's HEAD. Its `pil/002-csv-export/` lives in the worktree (git-ignored there too), so the main checkout sees the folder only after the merge. The branch starts with one commit holding pil's `.gitignore` lines (empty if they're there already). Numbers are global: `pil new` looks at every feature, in the main checkout and in all worktrees.
 - Inside a feature's worktree, commands default to that feature, and `pil spec "<idea>"` / `pil plan FILE` fill its folder instead of starting a new one. In the main checkout, commands without `-w` use its own folders (the old way: `pil spec "<idea>"` there still makes a folder in the checkout).
-- `pil merge N` runs in the main checkout with a clean tree. It refuses while the feature's loop is running or its worktree has uncommitted changes. If your branch hasn't moved, it fast-forwards (`git merge --ff-only`). Otherwise it first rebases the feature onto your branch, inside the worktree. On a conflict it aborts the rebase (the branch stays as it was) and tells you where to resolve it. Then it removes the worktree (its git-ignored logs are copied to the main checkout's folder first) and deletes the branch. It never pushes.
+- `pil merge N` runs in the main checkout with a clean tree. It refuses while the feature's loop is running or its worktree has uncommitted changes. First, in the worktree, it rebuilds the branch's history to one commit per task (see [What ships](#what-ships)). If your branch hasn't moved, it fast-forwards (`git merge --ff-only`). Otherwise it first rebases the feature onto your branch, inside the worktree. On a conflict it aborts the rebase (the branch stays as it was, already rebuilt) and tells you where to resolve it; `pil merge` again then skips the rebuild. Then it copies the whole work folder to the main checkout's `pil/NNN-name/` (git-ignored there), removes the worktree and deletes the branch. It never pushes.
 - `.pil-worktrees/` goes into the `.gitignore` lines pil adds.
 
 `pil list` shows every feature with its stage (`spec`, `plan`, `ready`, `build`, `stopped`, `queued`, `done`) and branch. `pil list --json` and `pil status --json` give the same as JSON, for scripts.
 
 Only one `pil` run works in a folder at a time: it holds `logs/run.lock` (`{ pid, host, started, command }`) and removes it when it ends, on Ctrl-C and on a crash. A lock left by a run that is gone (dead pid on this host) is taken over. `pil orch` and `pil merge` wait for the lock. Each folder also logs what happens to `logs/events.jsonl`, one JSON line per event: stages starting and ending, a saved spec or plan, each loop's result, and why the loop stopped.
 
-A project set up by an older version still has a `.pi-loop/` folder. On the first run, pil moves it to `pil/001-<name>/` (`config.json` and `prompts/` go to `pil/`). Commit the result.
+A project set up by an older version still has a `.pi-loop/` folder. On the first run, pil moves it to `pil/001-<name>/` (`config.json` and `prompts/` go to `pil/`). Commit `pil/config.json` and `pil/prompts/` if there are any; the work folder is git-ignored.
 
 Per-project defaults go in `pil/config.json`, which every work folder shares. `pil init-config` writes every option there with a `//` comment saying what it does and which flag overrides it (flags you pass get saved, existing values are kept, `null` = default). Loop options sit at the top level; reviewer and orchestrator options are grouped (`--orch-model` ↔ `orchestrator.model`, `--no-review` ↔ `review.enabled: false`). The file may hold `//` and `/* */` comments. Flags on a run still override it:
 
@@ -94,12 +100,13 @@ Per-project defaults go in `pil/config.json`, which every work folder shares. `p
 | `pil` / `pil run` | Build the open tasks. Resumes where it stopped, including the last failure's feedback and the orchestrator's session. One run per folder (`logs/run.lock`). |
 | `pil new "<idea>"` | New feature in its own git worktree and branch (see [Features in their own worktree](#features-in-their-own-worktree)). Prints its name. |
 | `pil spec "<idea>"` | New work folder. Interactive pi (read tools + write) asks questions and writes its `spec.md`. `--print`: no questions. Like `pil plan`, it can write only its own file (see below). Without an idea, pi improves the current folder's spec. |
-| `pil plan FILE` | New work folder from your markdown file: the file moves in as `spec.md` (`git mv` if git tracks it; copied if it's outside the repo). Its text is the spec, each `- [ ]` box is a task, and boxes get ticked as tasks pass. Given a work folder's own `spec.md` with `--replace`, it plans that folder again. |
+| `pil plan FILE` | New work folder from your markdown file: the file is copied in as `spec.md` and stays where it is. Its text is the spec, each `- [ ]` box is a task, and boxes get ticked in your file as tasks pass (the plan's `source` is its repo-relative path), so the ticks ship with the code. A file outside the repo: the copy is the source. Given a work folder's own `spec.md` with `--replace`, it plans that folder again. |
 | `pil plan` | No file: interactive pi plans the current folder's `spec.md` with you. It shows the gate and tasks; you say what to change ("split T3", "T5 is manual", "drop the docs task"); exit pi to save. Run it again any time to refine: it starts from the current plan, and tasks it keeps stay done. `--replace` starts from an empty plan. `--print`: one read-only run, no questions (needs `--replace` if there's a plan). |
 | `pil plan adjust` | Change the current plan with pi when you need to step in: add a task between two others, move one up, split, reword, make one manual, drop. It's `pil plan` that refuses to start without a plan. When the loop is stuck, pi sees the failing tasks' last failure and `progress.md`, and suggests how to get past it. Rewording a task clears its old failure, so the next worker starts clean. The loop's stop messages point here. |
 | `pil list` | Every feature (main checkout and worktrees): stage, branch, tasks done. `*` = the one commands use. `--json`: one object per feature. |
 | `pil status` | Show the current folder's plan and last failures. `--json`: the feature and its tasks. |
-| `pil merge N` | Merge a worktree feature into the main checkout's branch (fast-forward, else rebase first; stops on a conflict), then remove its worktree and branch. Never pushes. |
+| `pil merge N` | Merge a worktree feature into the main checkout's branch: its history rebuilt to one commit per task first, then fast-forward, else rebase first (stops on a conflict); then remove its worktree and branch. Never pushes. `--style`, `--doc-commit`, `--no-docs`: see [What ships](#what-ships). |
+| `pil ship` | The same rebuild for the current branch of a plain checkout (no worktree). Refuses when the loop's commits are on a remote, on a dirty tree, and while the folder's loop runs. |
 | `pil mark ID STATE` | Fix a task: `done`, `open`, `manual`, `code`, `red-ok`, `green`. |
 | `pil orch` | Open the folder's orchestrator session in pi (no `/resume` hunting), with its model and read-only tools. Ask why it picked a task, or steer it: it remembers, so the next run follows. Not while `pil` runs in that folder. |
 | `pil up` | The project's tmux session: the director agent, the feature table and the event feed (see [Director and leads](#director-and-leads-pil-up)). Attaches. |
@@ -163,10 +170,29 @@ These are guesses from the text, so check the summary `plan FILE` prints and fix
 2. **Run**: `pi -p --mode json --session-id w001-l07-<time>` with `prompts/worker.md`, the task, and on a retry why the last attempt failed. Each worker gets its own pi session, so you can open it afterwards (the id is printed under the loop's banner). The first retry after **failed tests** continues that session instead, with only the test output: the worker remembers what it read and tried, which suits small fixes. A reviewer rejection, any later retry, and a restarted run get a fresh worker (a fresh look beats patching a wrong approach). `--no-resume-retries` always starts fresh.
 3. **Verify**: something outside `pil/` changed, and the test command passes (skipped for red-ok tasks and `"gate": "none"`). With no gate yet, the worker's `GATE:` line is the command; no line → FAIL.
 4. **Review**: a second pi run with read-only tools (`--tools read,grep,find,ls --no-mcp`) reads the task's whole diff with `prompts/reviewer.md`. It answers `VERDICT: APPROVE`, or `VERDICT: CHANGES` plus issues. Any edits it makes are thrown away.
-5. **Commit**: `NNN loop NN: Tx PASS|FAIL (reason)` (work folder number, then the loop number within it). The commit includes the folder's updated plan and notes. On PASS the task is done, and its box in `spec.md` (from `plan FILE`) is ticked in the same commit. On FAIL the reason is saved for the next attempt, even across restarts. A FAIL commit skips the project's git hooks (`--no-verify`): it saves failing work on purpose, and a pre-commit hook that runs tests would refuse it. PASS commits run the hooks. If your hook or test command fails on files it doesn't know (some gates fail closed on unmapped paths), map pil's own files as non-build: `pil/*/plan.json`, `pil/config.json` and the `.md` files in `pil/`.
+5. **Commit**: `NNN loop NN: Tx PASS|FAIL (reason)` (work folder number, then the loop number within it). These are the loop's own checkpoints; they don't ship as they are (see [What ships](#what-ships)). On PASS the task is done, its box in the plan's source file (from `plan FILE`) is ticked in the same commit, and the plan keeps the worker's `COMMIT:` message (`task.commit`) and that commit's sha (`task.passCommit`). On FAIL the reason is saved for the next attempt, even across restarts. A FAIL commit skips the project's git hooks (`--no-verify`): it saves failing work on purpose, and a pre-commit hook that runs tests would refuse it. PASS commits run the hooks. The work folders are git-ignored, so the only pil files a hook or gate can see are `pil/config.json` and `pil/prompts/`.
 6. **Log**: a row in the folder's `summary.tsv`.
 
 It stops when all tasks are done, at a manual task, when the same task fails `--max-retries` times (the last failure is printed), or when `--max-iters` is reached. If pil itself fails during a loop (a git error, a bug), it stops with a short message, keeps the worker's changes in a commit (`loop NN: T3 ERROR`), and writes the details to `logs/iter-NN.error.log`. That's not counted as the task failing: run `pil` again to retry. Other crashes go to `logs/crash-*.log`. It won't start with uncommitted changes outside `pil/` (it allows the `.gitignore` lines it adds).
+
+## What ships
+
+The loop's commits (`003 loop 04: T2 FAIL (tests failed)`) are checkpoints for the loop, not history for people. `pil merge N` (a worktree feature) and `pil ship` (the current branch of a plain checkout) rebuild them into clean commits before they land:
+
+- **The commit message comes from the worker.** Each worker ends its answer with
+  ```
+  COMMIT: <subject, imperative, ≤ 72 chars, in the repo's style>
+  <optional body: 1–3 lines on why>
+  ```
+  (before the `GATE:` line, when one is asked for). pil keeps the last such block of the answer that passed; without one, the task's description is the subject.
+- **`--style tasks`** (default): one commit per done task, in the order they passed. Each commit's tree is the task's PASS snapshot, so there's nothing to resolve, and tasks the orchestrator did out of order are fine. A task that changed nothing is left out. Tasks marked done by hand (`pil mark ID done`) have no snapshot: their changes go into the next commit.
+- **`--style squash`**: one commit, the spec's title as subject and one bullet per task.
+- **`--style raw`**: the loop's commits as they are.
+- **After the last task** (a commit you made by hand, later the docs): `--doc-commit last` (default) puts it in the last task's commit, `separate` gives it its own commit with its message.
+- **The raw tag**: before rewriting, the old tip is tagged `pil/NNN-name-raw` (never pushed), so the loop's commits stay reachable: `git log pil/003-csv-export-raw`.
+- **The gate runs again** on the new tip (commit-tree runs no hooks). If it fails, the branch goes back to where it was.
+- Author and committer are yours (git config), the dates are now. `pil merge` rebuilds in the worktree from the merge base with your branch. `pil ship` rebuilds from the first task's base, and refuses when a loop commit is on a remote branch already (rewriting it would need a force push), on a dirty tree, and while the loop runs.
+- `--no-docs` skips the docs step (it writes nothing yet: [plan/06-ship.md](plan/06-ship.md) Part 2). In `pil/config.json`: `"merge": { "style": "squash", "doc-commit": "separate" }`.
 
 ## Claude Code as the agent
 
@@ -312,7 +338,7 @@ pil --orchestrator --orch-max-calls 20         # fresh session (<id>-r2, -r3, �
 Worker sessions are saved by pi for the user pil runs as (`~/.pi/agent/sessions/`), so open them as that user, from the project folder (`/resume` lists them there too).
 
 ```bash
-git log --oneline                       # one commit per loop
+git log --oneline                       # one commit per loop (after merge/ship: git log pil/001-csv-export-raw)
 git show <hash>                         # full diff of one loop
 cd pil/001-csv-export
 cat logs/iter-03.log                    # the worker's final answer for loop 03
@@ -332,7 +358,7 @@ In this repo:
 | File | Role |
 |---|---|
 | `loop.mjs` | Entry point: picks the command (Node, no dependencies) |
-| `controller/` | `run` loop, the other commands, plan (+ tests), config, git/tests/agents, review, orchestrator, agent command lines (`agents.mjs`: pi or Claude), live view of their events, tmux panes, feature worktrees (`worktree.mjs`), the run lock (`lock.mjs`), events (`events.mjs`), the director/lead session (`session.mjs`, `director.mjs`, `dash.mjs`) |
+| `controller/` | `run` loop, the other commands, plan (+ tests), config, git/tests/agents, review, orchestrator, agent command lines (`agents.mjs`: pi or Claude), live view of their events, tmux panes, feature worktrees (`worktree.mjs`), the shipped history (`ship.mjs`; the docs step `docs.mjs`), the run lock (`lock.mjs`), events (`events.mjs`), the director/lead session (`session.mjs`, `director.mjs`, `dash.mjs`) |
 | `extensions/` | pi extensions: `write-guard.ts` (spec writer, planner: one file), `command-guard.ts` (director, leads: a few `pil` commands) |
 | `prompts/` | Worker, reviewer, orchestrator, spec-writer, planner, lead and director instructions. A project can override one in `pil/prompts/<name>` |
 | `examples/todo-api/plan.md` | Example spec + checklist (see below) |
@@ -351,6 +377,6 @@ pil --model deepseek/deepseek-v4.1-flash-1214
 ## Tests
 
 ```bash
-npm test      # plan from file / render / tick / split, work folder names, worktrees + merge, lock, events, stages,
+npm test      # plan from file / render / tick / split, work folder names, worktrees + merge, history rebuild + ship, lock, events, stages,
               # tmux command lines, status line + dash, build queue, command guard
 ```

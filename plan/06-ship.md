@@ -1,6 +1,6 @@
 # Plan: clean shipped history; pil's notes become the project's own docs
 
-Status: in progress · 2026-12-28
+Status: Part 1 done · 2026-12-28
 
 ## Problem
 - Main gets the loop's internal commits (`003 loop 04: T2 FAIL (tests failed)`), and they mean nothing to anyone reading the history.
@@ -58,6 +58,14 @@ Status: in progress · 2026-12-28
   - It refuses if any loop commit since base is on a remote branch (`git branch -r --contains <first loop commit>`): rewriting pushed history needs `--force`, which the user must ask for.
   - It refuses on a dirty tree, and while the folder is locked.
   - Same flags as merge. It runs the docs step, then the rebuild, then resets the current branch to the new head.
+
+### Part 1: as built
+- Order of the rebuilt commits: the order the PASS commits appear in the history (same as plan order unless the orchestrator went out of order), since each snapshot holds everything before it.
+- A done task whose `passCommit` isn't in base..tip refuses the rebuild (use squash/raw). If none of them is there, the branch was rebuilt already (`alreadyRebuilt`): merge/ship skip the rebuild, so `pil merge` works again after a rebase conflict.
+- `parseCommitBlock` lives in ship.mjs (pure, so the test needs no config) and is re-exported from iteration.mjs.
+- `.gitignore` gets `pil/*/` plus `!pil/prompts/` (else `pil/*/` would hide the prompts).
+- `pil merge` sets aside work folders that main's HEAD still has but its index doesn't (the migration), while the ff runs: git would delete them from disk.
+- The docs hook: `writeDocs({ root, work, dir, plan })` in `controller/docs.mjs`, called from `shipFeature` (commands.mjs) before the rebuild unless `--no-docs`. It must return `{ files }` and commit what it writes on the branch checked out in `root`.
 
 ### Part 2: the docs agent
 
