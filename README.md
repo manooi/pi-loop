@@ -51,9 +51,30 @@ pil/
     logs/  summary.tsv  state.json    run output, this machine only (git-ignored)
 ```
 
-The first run adds the git-ignored paths (`pil/*/logs/`, `pil/*/summary.tsv`, `pil/*/state.json`) to your project's `.gitignore`.
+The first run adds the git-ignored paths (`pil/*/logs/`, `pil/*/summary.tsv`, `pil/*/state.json`, `.pil-worktrees/`) to your project's `.gitignore`.
 
 Commands work on the newest folder that still has open tasks (or no plan yet). `pil list` marks it with `*`. Pick another one with `--work`: a number (`-w 3`), a name (`-w 003-csv-export`), or the start of one (`-w csv`).
+
+### Features in their own worktree
+
+`pil new "<idea>"` starts a feature on its own branch, so several can move at once without touching each other or your checkout:
+
+```bash
+pil new "csv export"          # prints 002-csv-export: worktree .pil-worktrees/002-csv-export/, branch pil/002-csv-export
+pil -w 2 spec "csv export"    # any command, with -w, runs in that worktree (or cd into it and leave out -w)
+pil -w 2 plan
+pil -w 2                      # build it there
+pil merge 2                   # back into your branch; removes the worktree and the branch
+```
+
+- The worktree is made from the main checkout's HEAD. Its `pil/002-csv-export/` is committed on its branch, so the main checkout sees the folder only after the merge. Numbers are global: `pil new` looks at every feature, in the main checkout and in all worktrees.
+- Inside a feature's worktree, commands default to that feature, and `pil spec "<idea>"` / `pil plan FILE` fill its folder instead of starting a new one. In the main checkout, commands without `-w` use its own folders (the old way: `pil spec "<idea>"` there still makes a folder in the checkout).
+- `pil merge N` runs in the main checkout with a clean tree. It refuses while the feature's loop is running or its worktree has uncommitted changes. If your branch hasn't moved, it fast-forwards (`git merge --ff-only`). Otherwise it first rebases the feature onto your branch, inside the worktree. On a conflict it aborts the rebase (the branch stays as it was) and tells you where to resolve it. Then it removes the worktree (its git-ignored logs are copied to the main checkout's folder first) and deletes the branch. It never pushes.
+- `.pil-worktrees/` goes into the `.gitignore` lines pil adds.
+
+`pil list` shows every feature with its stage (`spec`, `plan`, `ready`, `build`, `stopped`, `queued`, `done`) and branch. `pil list --json` and `pil status --json` give the same as JSON, for scripts.
+
+Only one `pil` run works in a folder at a time: it holds `logs/run.lock` (`{ pid, host, started, command }`) and removes it when it ends, on Ctrl-C and on a crash. A lock left by a run that is gone (dead pid on this host) is taken over. `pil orch` and `pil merge` wait for the lock. Each folder also logs what happens to `logs/events.jsonl`, one JSON line per event: stages starting and ending, a saved spec or plan, each loop's result, and why the loop stopped.
 
 A project set up by an older version still has a `.pi-loop/` folder. On the first run, pil moves it to `pil/001-<name>/` (`config.json` and `prompts/` go to `pil/`). Commit the result.
 
@@ -70,13 +91,15 @@ Per-project defaults go in `pil/config.json`, which every work folder shares. `p
 
 | Command | Does |
 |---|---|
-| `pil` / `pil run` | Build the open tasks. Resumes where it stopped, including the last failure's feedback and the orchestrator's session. |
+| `pil` / `pil run` | Build the open tasks. Resumes where it stopped, including the last failure's feedback and the orchestrator's session. One run per folder (`logs/run.lock`). |
+| `pil new "<idea>"` | New feature in its own git worktree and branch (see [Features in their own worktree](#features-in-their-own-worktree)). Prints its name. |
 | `pil spec "<idea>"` | New work folder. Interactive pi (read tools + write) asks questions and writes its `spec.md`. `--print`: no questions. Like `pil plan`, it can write only its own file (see below). Without an idea, pi improves the current folder's spec. |
 | `pil plan FILE` | New work folder from your markdown file: the file moves in as `spec.md` (`git mv` if git tracks it; copied if it's outside the repo). Its text is the spec, each `- [ ]` box is a task, and boxes get ticked as tasks pass. Given a work folder's own `spec.md` with `--replace`, it plans that folder again. |
 | `pil plan` | No file: interactive pi plans the current folder's `spec.md` with you. It shows the gate and tasks; you say what to change ("split T3", "T5 is manual", "drop the docs task"); exit pi to save. Run it again any time to refine: it starts from the current plan, and tasks it keeps stay done. `--replace` starts from an empty plan. `--print`: one read-only run, no questions (needs `--replace` if there's a plan). |
 | `pil plan adjust` | Change the current plan with pi when you need to step in: add a task between two others, move one up, split, reword, make one manual, drop. It's `pil plan` that refuses to start without a plan. When the loop is stuck, pi sees the failing tasks' last failure and `progress.md`, and suggests how to get past it. Rewording a task clears its old failure, so the next worker starts clean. The loop's stop messages point here. |
-| `pil list` | Every work folder and how many of its tasks are done. `*` = the one commands use. |
-| `pil status` | Show the current folder's plan and last failures. |
+| `pil list` | Every feature (main checkout and worktrees): stage, branch, tasks done. `*` = the one commands use. `--json`: one object per feature. |
+| `pil status` | Show the current folder's plan and last failures. `--json`: the feature and its tasks. |
+| `pil merge N` | Merge a worktree feature into the main checkout's branch (fast-forward, else rebase first; stops on a conflict), then remove its worktree and branch. Never pushes. |
 | `pil mark ID STATE` | Fix a task: `done`, `open`, `manual`, `code`, `red-ok`, `green`. |
 | `pil orch` | Open the folder's orchestrator session in pi (no `/resume` hunting), with its model and read-only tools. Ask why it picked a task, or steer it: it remembers, so the next run follows. Not while `pil` runs in that folder. |
 | `pil init-config` | Write `pil/config.json` with every run option. Flags passed with it are saved; existing values are kept. |
@@ -243,7 +266,7 @@ In this repo:
 | File | Role |
 |---|---|
 | `loop.mjs` | Entry point: picks the command (Node, no dependencies) |
-| `controller/` | `run` loop, the other commands, plan (+ tests), config, git/tests/agents, review, orchestrator, agent command lines (`agents.mjs`: pi or Claude), live view of their events, tmux panes |
+| `controller/` | `run` loop, the other commands, plan (+ tests), config, git/tests/agents, review, orchestrator, agent command lines (`agents.mjs`: pi or Claude), live view of their events, tmux panes, feature worktrees (`worktree.mjs`), the run lock (`lock.mjs`), events (`events.mjs`) |
 | `prompts/` | Worker, reviewer, orchestrator, spec-writer and planner instructions. A project can override one in `pil/prompts/<name>` |
 | `examples/todo-api/plan.md` | Example spec + checklist (see below) |
 | `plan/` | Plans for changes to pi-loop itself, one file each |
@@ -261,5 +284,5 @@ pil --model deepseek/deepseek-v4.1-flash-1214
 ## Tests
 
 ```bash
-npm test      # plan from file / render / tick / split, work folder names
+npm test      # plan from file / render / tick / split, work folder names, worktrees + merge, lock, events, stages
 ```

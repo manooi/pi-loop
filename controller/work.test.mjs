@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextWorkName, pickWork, slugify, workNumber } from './work.mjs';
+import { featureStage, nextWorkName, pickWork, slugify, workNumber } from './work.mjs';
 
 test('slugify: lowercase words, at most 6 and 40 chars, fallback', () => {
   assert.equal(slugify('Add CSV export to the reports page!'), 'add-csv-export-to-the-reports');
@@ -32,4 +32,19 @@ test('pickWork: --work by number, name, slug, slug prefix', () => {
   assert.deepEqual(pickWork(works, 'log'), { name: '003-login' });
   assert.match(pickWork(works, 'csv').error, /matches 001-csv-export, 002-csv-import/);
   assert.match(pickWork(works, '9').error, /no such folder/);
+});
+
+test('featureStage: spec → plan → ready/build/stopped/queued → done', () => {
+  const plan = (...statuses) => ({ tasks: statuses.map((status, i) => ({ id: `T${i + 1}`, status })) });
+  const ev = (type, data = {}) => ({ t: '2026-12-28T00:00:00Z', work: '001-a', type, ...data });
+  assert.equal(featureStage({ hasSpec: false, plan: null }), 'spec');
+  assert.equal(featureStage({ hasSpec: true, plan: null }), 'plan');
+  assert.equal(featureStage({ hasSpec: true, plan: plan('done', 'open') }), 'ready');
+  assert.equal(featureStage({ hasSpec: true, plan: plan('done', 'done') }), 'done');
+  assert.equal(featureStage({ hasSpec: true, plan: plan('open'), locked: true, events: [ev('stop', { kind: 'retries' })] }), 'build');
+  // a stop is followed by the run's stage_end: the stop still counts
+  assert.equal(featureStage({ hasSpec: true, plan: plan('open'), events: [ev('stop', { kind: 'manual' }), ev('stage_end', { stage: 'run', code: 0 })] }), 'stopped');
+  assert.equal(featureStage({ hasSpec: true, plan: plan('open'), events: [ev('stop', { kind: 'done' })] }), 'ready');
+  assert.equal(featureStage({ hasSpec: true, plan: plan('open'), events: [ev('stop', { kind: 'retries' }), ev('plan_saved'), ev('stage_end')] }), 'ready');
+  assert.equal(featureStage({ hasSpec: true, plan: plan('open'), events: [ev('queued'), ev('say', { from: 'director', text: 'hi' })] }), 'queued');
 });

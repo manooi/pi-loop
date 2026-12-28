@@ -45,3 +45,18 @@ export function pickWork(works, arg) {
   const known = works.map((w) => w.name).join(', ') || 'none yet';
   return { error: `--work ${arg}: no such folder in pil/ (have: ${known})` };
 }
+
+// Where a feature is, from its files and events:
+//   spec (no spec yet) → plan (spec, no plan) → ready / build / stopped / queued → done
+//   hasSpec: its spec.md exists; plan: its plan.json or null; locked: a pil run holds it
+//   events: its events, oldest first. stage_end and say don't change the stage (a stop
+//   is followed by the run's stage_end), so the last other event decides.
+export function featureStage({ hasSpec, plan, locked = false, events = [] }) {
+  if (!plan) return hasSpec ? 'plan' : 'spec';
+  if (!plan.tasks.some((t) => t.status === 'open')) return 'done';
+  if (locked) return 'build';
+  const last = events.filter((e) => e.type !== 'stage_end' && e.type !== 'say').at(-1);
+  if (last?.type === 'stop' && last.kind !== 'done') return 'stopped';
+  if (last?.type === 'queued') return 'queued';
+  return 'ready';
+}

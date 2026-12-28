@@ -12,11 +12,12 @@
 import { appendFileSync } from 'node:fs';
 import { COMMAND, LOG_DIR, ensureState } from './controller/config.mjs';
 import { run } from './controller/run.mjs';
-import { initConfig, list, mark, orch, plan, spec, status } from './controller/commands.mjs';
+import { initConfig, list, mark, merge, newFeature, orch, plan, spec, status } from './controller/commands.mjs';
+import { emit } from './controller/events.mjs';
 
 try {
   ensureState();
-  await { run, spec, plan, list, status, mark, orch, 'init-config': initConfig }[COMMAND]();
+  await { run, new: newFeature, spec, plan, list, status, mark, orch, merge, 'init-config': initConfig }[COMMAND]();
 } catch (err) {
   // A bug or a failed command in pil itself: short message, full stack in a log.
   const first = String(err?.message ?? err).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' ') || 'unknown error';
@@ -28,6 +29,7 @@ try {
       where = `\nDetails: ${file}`;
     }
   } catch { /* no log folder: print the stack instead */ }
+  emit('stop', { kind: 'error', why: `pil ${COMMAND} failed: ${first}` });   // no work folder: writes nothing
   console.error(`\x1b[31m✘ pil ${COMMAND} failed: ${first}\x1b[0m${where || `\n${err?.stack ?? err}`}`);
   process.exitCode = 1;
 }

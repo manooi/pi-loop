@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { AGENT, LOG_DIR, MODEL, REVIEW, STATE, WORK, liveFile } from './config.mjs';
 import { sessionLabel } from './agents.mjs';
 import { say } from './say.mjs';
-import { gateCommand, git, runAgent, runTests } from './shell.mjs';
+import { gateCommand, git, lastCost, runAgent, runTests } from './shell.mjs';
+import { emit } from './events.mjs';
 import { review } from './review.mjs';
 import { markDone, writePlan } from './store.mjs';
 import { appendSummary } from './summary.mjs';
@@ -88,8 +89,11 @@ export async function runIteration({ n, plan, task, prompt, agentLog, session, a
   const start = Date.now();
   const title = `loop ${n} · ${task.id} · worker${attempt ? ` · attempt ${attempt}` : ''}`;
   const piCode = await runAgent(prompt, agentLog, { agent: AGENT, model: MODEL, session, live: { file: liveFile('worker'), title, detail: task.desc } });
+  const cost = lastCost();   // the worker's (the reviewer runs after)
   try {
-    return await afterWorker({ n, plan, task, agentLog, piCode, start });
+    const result = await afterWorker({ n, plan, task, agentLog, piCode, start });
+    emit('loop', { n: Number(n), task: task.id, status: result.status, reason: result.reason, secs: Math.round((Date.now() - start) / 1000), ...(cost != null && { cost }) });
+    return result;
   } catch (err) {
     return crashed({ n, task, err, start });
   }
@@ -110,6 +114,7 @@ function crashed({ n, task, err, start }) {
     saved = `Could not commit the worker's changes (${String(e?.message ?? e).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' ')}); they are left in the working tree.`;
   }
   try { appendSummary({ n, id: task.id, status: 'ERROR', secs: Math.round((Date.now() - start) / 1000), files: '' }); } catch { /* the error log is enough */ }
+  emit('loop', { n: Number(n), task: task.id, status: 'ERROR', reason: first, secs: Math.round((Date.now() - start) / 1000) });
   console.log();
   say.fail(`LOOP ${n} ${task.id} ERROR: pil itself failed after the worker ran (not the worker's fault).`);
   console.log(`  ${first}`);

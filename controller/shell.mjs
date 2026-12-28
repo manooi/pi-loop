@@ -43,6 +43,10 @@ export function runTests(gate, logFile, base) {
 let ECHO = process.env.PIL_TMUX_PANES !== '1';
 export const echoAgents = (on) => { ECHO = on; };
 
+// The cost of the last agent run, in $, if the agent reported one (else null).
+let LAST_COST = null;
+export const lastCost = () => LAST_COST;
+
 // Run a coding agent headless, in JSON mode, so what it does shows while it works:
 // its text, thinking, tool calls and subagents, rendered by live.mjs to the terminal
 // and appended to live.file (what a tmux pane, or `tail -f`, shows). logFile gets
@@ -85,6 +89,7 @@ export function runAgent(prompt, logFile, { agent = 'pi', model = '', session = 
       lines.end();
       const code = view.exitCode(processCode ?? 1);
       const secs = Math.round((Date.now() - started) / 1000);
+      LAST_COST = view.cost ?? null;
       const cost = view.cost != null ? `, $${view.cost.toFixed(2)}` : '';
       const status = `${live?.title ?? agent}: ${code === 0 ? 'done' : `failed (${processCode ? `exit ${processCode}` : view.error})`}, ${view.tools} tool calls, ${secs}s${cost}`;
       const styled = styleText(code === 0 ? 'dim' : 'red', status);

@@ -5,21 +5,28 @@
 // Option value: flag, else pil/config.json, else default.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { AGENTS, readOnlyArgs } from './agents.mjs';
 import { loadPlan, savePlan } from './plan.mjs';
 import { WORK_RE, nextWorkName, pickWork, slugify, workNumber } from './work.mjs';
+import { WORKTREES, listFeatures, mainRoot, worktreeFeature } from './worktree.mjs';
+import { setEventTarget } from './events.mjs';
 export { slugify };
 
 export const USAGE = `Usage: pil [command] [options]
 
 Each spec + plan gets its own folder, pil/NNN-name/ (e.g. pil/003-csv-export/), committed
 with the project. Commands use the newest folder with open tasks; --work picks another.
+A feature made with \`pil new\` gets its own git worktree, .pil-worktrees/NNN-name/ on the
+branch pil/NNN-name; --work NUM runs any command there.
 
 Commands:
   run (default)        build the open tasks, one per loop; resumes where it stopped
+                       (one run per folder: logs/run.lock)
+  new "<idea>"         new feature in its own worktree + branch (from the main checkout's
+                       HEAD); prints its name. Then: pil -w NUM spec "<idea>"
   spec "<idea>"        new folder; pi writes its spec.md (interactive; --print: no questions).
                        No idea: improve the current folder's spec
   plan FILE            new folder from your markdown checklist: FILE moves in as spec.md,
@@ -30,8 +37,12 @@ Commands:
                        --print: no questions (needs --replace if it has a plan)
   plan adjust          change the current plan with pi: add, reorder, split, reword,
                        drop. It sees why the loop is stuck, if it is
-  list                 all work folders and how far each one is
-  status               show the plan and last failures
+  list                 all features (main checkout and worktrees): stage, branch, tasks
+                       --json: one object per feature (for scripts)
+  status               show the plan and last failures (--json: the feature + its tasks)
+  merge NUM            merge a worktree feature into the main checkout's branch (ff, else
+                       rebase it first; stops on a conflict), remove its worktree and
+                       branch. Never pushes. Run it in the main checkout, clean
   orch                 open the folder's orchestrator session (pi or claude), to ask it
                        things or steer it (not while pil runs in this folder)
   mark ID STATE        STATE: done | open | manual | code | red-ok | green
@@ -68,7 +79,9 @@ them all, with comments):
   { "model": "sonnet", "orchestrator": { "enabled": true } }
 
 The test command (the gate) is per work folder, in its plan.json: the planner
-picks it, or the first worker finds it and the reviewer checks it.`;
+picks it, or the first worker finds it and the reviewer checks it.
+
+Each work folder logs what happens (stages, loops, stops) to logs/events.jsonl.`;
 
 const OPTIONS = {
   'max-iters':    { type: 'string' },
@@ -92,6 +105,7 @@ const OPTIONS = {
   'dry-run':      { type: 'boolean' },
   print:          { type: 'boolean' },   // spec
   replace:        { type: 'boolean' },   // plan
+  json:           { type: 'boolean' },   // list, status
   work:           { type: 'string', short: 'w' },   // which work folder
   help:           { type: 'boolean', short: 'h' },
 };
@@ -100,7 +114,7 @@ const DEFAULTS = {
   orchestrator: false,
   'allow-dirty': false, step: false, 'dry-run': false, tmux: false,
 };
-const COMMANDS = ['run', 'spec', 'plan', 'list', 'status', 'mark', 'orch', 'init-config'];
+const COMMANDS = ['run', 'new', 'spec', 'plan', 'list', 'status', 'mark', 'orch', 'merge', 'init-config'];
 
 export function die(msg, usage = false) { console.error(usage ? `${msg}\n\n${USAGE}` : msg); process.exit(1); }
 
@@ -124,13 +138,48 @@ export const CALLER_CWD = process.cwd();                   // FILE arguments are
 
 const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 if (top.status !== 0) die('pil: not inside a git repo. Run it from your project (git init first if it is new).');
-export const ROOT = top.stdout.trim();
-process.chdir(ROOT);   // every path below is relative to the project root
+const HERE = realpathSync(top.stdout.trim());   // the checkout pil was started in
 
 export const STATE       = 'pil';                    // pil's folder in the project
+// The main checkout. A feature made with `pil new` lives in its own worktree,
+// <MAIN_ROOT>/.pil-worktrees/NNN-slug/ (worktree.mjs); ROOT is then that worktree.
+export const MAIN_ROOT = mainRoot(HERE) ?? HERE;
+export const features = () => listFeatures(MAIN_ROOT, STATE);
+
+// Work folder: --work names any feature (its worktree included); without it, the
+// newest open one of this checkout (in a feature's worktree: that feature).
+export const WORK_FLAG = flags.work;
+const workDirs = (dir) => (existsSync(dir)
+  ? readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && WORK_RE.test(d.name)).map((d) => d.name)
+  : []);
+const isOpen = (dir) => {
+  const plan = loadPlan(join(dir, 'plan.json'));
+  return !plan || plan.tasks.some((t) => t.status === 'open');
+};
+function pickFeature() {
+  const all = features();
+  const own = worktreeFeature(MAIN_ROOT, HERE);
+  if (!WORK_FLAG && own) return { name: own, root: HERE };
+  const local = HERE === MAIN_ROOT ? all.filter((f) => !f.worktree)
+    : workDirs(join(HERE, STATE)).sort((a, b) => workNumber(a) - workNumber(b)).map((name) => ({ name, root: HERE, dir: join(HERE, STATE, name) }));
+  const pool = WORK_FLAG ? all : local;
+  const picked = pickWork(pool.map((f) => ({ name: f.name, open: isOpen(f.dir) })), WORK_FLAG);
+  if (picked.error) die(picked.error);
+  return { name: picked.name, root: pool.find((f) => f.name === picked.name)?.root ?? HERE };
+}
+const PICKED = pickFeature();
+
+// The feature's checkout. Switched before any other path is used, so every command
+// works the same in a worktree.
+export const ROOT = PICKED.root;
+process.chdir(ROOT);   // every path below is relative to the project root
+// The feature whose worktree ROOT is, or null. There, spec "<idea>" and plan FILE
+// fill that feature's folder instead of starting a new one.
+export const ROOT_FEATURE = worktreeFeature(MAIN_ROOT, ROOT);
+
 export const CONFIG_FILE = `${STATE}/config.json`;    // shared by every work folder
 // Not committed: run output and this machine's state. Kept in the project's .gitignore.
-export const IGNORED     = [`${STATE}/*/logs/`, `${STATE}/*/summary.tsv`, `${STATE}/*/state.json`];
+export const IGNORED     = [`${STATE}/*/logs/`, `${STATE}/*/summary.tsv`, `${STATE}/*/state.json`, `${WORKTREES}/`];
 const IGNORE_HEADER      = '# pil: run logs and local state';
 const OLD_STATE          = '.pi-loop';   // where an older version kept everything (git-ignored)
 
@@ -154,20 +203,15 @@ export function setWork(name) {
   PROGRESS = `${WORK_DIR}/progress.md`;
   STATE_FILE = `${WORK_DIR}/state.json`;
   mkdirSync(LOG_DIR, { recursive: true });
+  setEventTarget(join(ROOT, WORK_DIR), name);
 }
 
-// Work folders in number order.
+// Work folder names in number order: every feature (main checkout and worktrees)
+// and this checkout's own, so a new number is never taken twice.
 export function listWorks() {
-  if (!existsSync(STATE)) return [];
-  return readdirSync(STATE, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && WORK_RE.test(d.name))
-    .map((d) => d.name)
-    .sort((a, b) => workNumber(a) - workNumber(b));
+  const names = new Set([...features().map((f) => f.name), ...workDirs(STATE)]);
+  return [...names].sort((a, b) => workNumber(a) - workNumber(b));
 }
-const isOpen = (name) => {
-  const plan = loadPlan(`${STATE}/${name}/plan.json`);
-  return !plan || plan.tasks.some((t) => t.status === 'open');
-};
 
 // Start a new work folder (pil spec "<idea>", pil plan FILE) and switch to it.
 export function newWork(slug) {
@@ -181,15 +225,17 @@ export function requireWork() {
 }
 
 // Create pil/ and make sure the project's .gitignore lists IGNORED.
-export function ensureState() {
-  mkdirSync(STATE, { recursive: true });
-  const text = existsSync('.gitignore') ? readFileSync('.gitignore', 'utf8') : '';
+// dir: the checkout (default: ROOT). The note goes to stderr: --json output stays clean.
+export function ensureState(dir = '.') {
+  mkdirSync(join(dir, STATE), { recursive: true });
+  const file = join(dir, '.gitignore');
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const have = new Set(text.split('\n').map((l) => l.trim()));
   const missing = IGNORED.filter((l) => !have.has(l));
   if (!missing.length) return;
   const gap = !text ? '' : text.endsWith('\n') ? '\n' : '\n\n';
-  writeFileSync('.gitignore', `${text}${gap}${IGNORE_HEADER}\n${missing.join('\n')}\n`);
-  console.log(`pil: added ${missing.join(', ')} to .gitignore (it goes into the next commit)`);
+  writeFileSync(file, `${text}${gap}${IGNORE_HEADER}\n${missing.join('\n')}\n`);
+  if (dir === '.') console.error(`pil: added ${missing.join(', ')} to .gitignore (it goes into the next commit)`);
 }
 
 // True if the only uncommitted change to .gitignore is lines ensureState adds,
@@ -373,14 +419,9 @@ export const TMUX         = opt('tmux');
 export const DRY_RUN      = opt('dry-run');
 export const PRINT        = flags.print ?? false;
 export const REPLACE      = flags.replace ?? false;
+export const JSON_OUT     = flags.json ?? false;
 
-// Work folder: --work, else the newest one with open tasks (or no plan yet).
-export const WORK_FLAG = flags.work;
-{
-  const picked = pickWork(listWorks().map((name) => ({ name, open: isOpen(name) })), WORK_FLAG);
-  if (picked.error) die(picked.error);
-  if (picked.name) setWork(picked.name);
-}
+if (PICKED.name) setWork(PICKED.name);   // picked above, before ROOT
 
 // Orchestrator session: flag, else the one the last run saved (in the work folder), else new.
 // The session a run used (or --orch-session), else null: `pil orch` opens it.

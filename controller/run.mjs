@@ -15,20 +15,41 @@ import { initSummary, pastLoopCount, printSummary } from './summary.mjs';
 import { buildPrompt, retryPrompt } from './prompt.mjs';
 import { printBanner, runIteration } from './iteration.mjs';
 import { decide, loopReport, orchestratorMessage } from './orchestrator.mjs';
+import { emit } from './events.mjs';
+import { takeLock } from './lock.mjs';
 
 // Why the loop can't go on, or null.
 function stopReason(plan) {
   const open = openTasks(plan);
-  if (open.length === 0) return { done: true, msg: 'All tasks done.' };
+  if (open.length === 0) return { done: true, kind: 'done', msg: 'All tasks done.' };
   if (workableTasks(plan).length === 0) {
     const t = open[0];   // first open task is manual
-    return { msg: `${t.id} is a manual task: ${t.desc}\nDo it, then run: pil mark ${t.id} done (or change the plan: pil plan adjust)` };
+    return { kind: 'manual', why: `${t.id} is a manual task: ${t.desc}`, msg: `${t.id} is a manual task: ${t.desc}\nDo it, then run: pil mark ${t.id} done (or change the plan: pil plan adjust)` };
   }
   return null;
 }
 
 // Worker session id, e.g. w001-l07-20261219T101500: pi keeps it (the user pil runs
 // as, under ~/.pi/agent/sessions/), so you can open it to see what the worker did.
+// One run per work folder: logs/run.lock, released on exit, Ctrl-C and crash.
+// Ctrl-C / kill also end the run in the events (a stop the loop didn't choose).
+function lockRun() {
+  const lock = takeLock(WORK_DIR, process.argv.slice(1).join(' '));
+  if (lock.held) die(`pil is already running in this folder (pid ${lock.held.pid} since ${lock.held.started}).`);
+  if (lock.stale) say.dim(`took over the lock of an earlier run that is gone (pid ${lock.stale.pid ?? '?'}${lock.stale.started ? ` since ${lock.stale.started}` : ''})`);
+  process.on('exit', lock.release);
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    process.once(signal, () => {
+      emit('stop', { kind: 'interrupted', why: signal });
+      emit('stage_end', { stage: 'run', code });
+      process.exit(code);   // 'exit' releases the lock
+    });
+  }
+}
+
+// A stop the loop chose: in the events too (kind: done|manual|retries|max-iters|orchestrator|error|dirty).
+const stopped = (kind, why) => emit('stop', { kind, why: why ?? '' });
+
 const workerSession = (n) => `w${WORK.slice(0, WORK.indexOf('-'))}-l${n}-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}`;
 
 export async function run() {
@@ -44,6 +65,7 @@ export async function run() {
   if (dirty.length && !ALLOW_DIRTY && !DRY_RUN) {
     say.fail('Uncommitted changes — commit or stash them first (or pass --allow-dirty):');
     console.log(dirty.map((l) => `  ${l}`).join('\n'));
+    stopped('dirty', `uncommitted changes: ${dirty.map(statusPath).slice(0, 5).join(', ')}${dirty.length > 5 ? ', …' : ''}`);
     process.exitCode = 1;
     return;
   }
@@ -68,6 +90,8 @@ export async function run() {
     echoAgents(false);
     say.dim(`agents: in the panes on the right (${roles.join(', ')})`);
   }
+  // After the tmux hand-off: the pil inside tmux is the run. A dry run changes nothing.
+  if (!DRY_RUN) { lockRun(); emit('stage_start', { stage: 'run' }); }
 
   say.dim(`work: ${WORK_DIR}/`);
   say.dim(plan.gate ? `test gate: ${plan.gate}` : 'test gate: not known yet; the next worker finds it, the reviewer checks it');
@@ -81,9 +105,9 @@ export async function run() {
 
   while (true) {
     const stop = stopReason(plan);
-    if (stop) { (stop.done ? say.ok : say.fail)(stop.msg); break; }
+    if (stop) { (stop.done ? say.ok : say.fail)(stop.msg); stopped(stop.kind, stop.why); break; }
 
-    if (runs >= MAX_ITERS) { say.fail(`--max-iters ${MAX_ITERS} reached — stopping.`); break; }
+    if (runs >= MAX_ITERS) { say.fail(`--max-iters ${MAX_ITERS} reached — stopping.`); stopped('max-iters', `${MAX_ITERS} loops this run`); break; }
 
     // Pick the task: orchestrator decides, or simply the first open one.
     let task = workableTasks(plan)[0];
@@ -91,10 +115,10 @@ export async function run() {
     if (ORCHESTRATOR) {
       if (DRY_RUN) {
         console.log(`----- orchestrator message -----\n${orchestratorMessage(plan, report)}\n--------------------------------`);
-        break;
+        break;   // dry run: no events
       }
       const d = await decide(plan, report);
-      if (d.action === 'stop') { say.fail(`orchestrator stopped the loop: ${d.why}`); say.dim('To change the plan: pil plan adjust'); break; }
+      if (d.action === 'stop') { say.fail(`orchestrator stopped the loop: ${d.why}`); say.dim('To change the plan: pil plan adjust'); stopped('orchestrator', d.why); break; }
       if (d.action === 'split') { runs++; report = d.report; continue; }   // a split counts toward --max-iters
       ({ task, brief } = d);
     }
@@ -113,6 +137,7 @@ export async function run() {
       say.fail(`${task.id} failed ${MAX_RETRIES} times — stopping. See ${LOG_DIR}/ (last failure below).`);
       console.log(feedback);
       say.dim('Fix it by hand and run pil again, or change the plan: pil plan adjust');
+      stopped('retries', `${task.id} failed ${MAX_RETRIES} times`);
       break;
     }
 
@@ -128,10 +153,10 @@ export async function run() {
 
     printBanner({ n, task, attempt: retries + 1, maxAttempts: MAX_RETRIES, agentLog, session, resumed });
 
-    if (DRY_RUN) { console.log(`----- prompt -----\n${prompt}\n------------------`); break; }
+    if (DRY_RUN) { console.log(`----- prompt -----\n${prompt}\n------------------`); break; }   // dry run: no events
 
     const result = await runIteration({ n, plan, task, prompt, agentLog, session, attempt: `${retries + 1}/${MAX_RETRIES}` });
-    if (result.status === 'ERROR') { process.exitCode = 1; break; }   // pil's own failure: it printed what to do
+    if (result.status === 'ERROR') { process.exitCode = 1; stopped('error', `pil failed after the worker ran on ${task.id}`); break; }   // pil's own failure: it printed what to do
     feedback = result.feedback;
     last = { session, kind: result.kind };
     if (ORCHESTRATOR) report = loopReport(n, task, result);
@@ -139,5 +164,6 @@ export async function run() {
     if (STEP) await waitForEnter();
   }
 
+  if (!DRY_RUN) emit('stage_end', { stage: 'run', code: process.exitCode ?? 0 });
   printSummary();
 }
